@@ -1,0 +1,849 @@
+import {
+  STORAGE_BUCKET,
+  getPublicCatalogImageUrl,
+  supabase
+} from './supabase'
+import { compressCatalogImage } from './imageCompression'
+import {
+  applyPendingQueueToItems,
+  buildPendingMovementRecords,
+  buildPendingSaleRecords,
+  cacheCatalogImages,
+  enqueueOfflineAction,
+  isLikelyNetworkError,
+  readOfflineAuthSnapshot,
+  readOfflineQueue,
+  readStoreCache,
+  removeOfflineAction,
+  setOfflineActionError,
+  updateStoreCache
+} from './offlineVault'
+import { normalizeCategoryName } from './validation'
+import type {
+  CatalogItem,
+  PaymentMethod,
+  SaleRecord,
+  StockMovement,
+  Store,
+  StoreCategory,
+  StoreMember,
+  StoreRole
+} from '../types/api'
+
+interface RawStoreMemberRow {
+  role: StoreRole
+  is_active: boolean
+  stores: {
+    id: string
+    name: string
+    slug: string
+    location: string | null
+    currency_symbol: string
+    join_code: string
+    allow_keeper_catalog_edit: boolean
+    created_at: string
+  } | null
+}
+
+function mapItem(row: Record<string, unknown>): CatalogItem {
+  const imagePath = (row.image_path as string | null) ?? null
+  return {
+    id: String(row.id),
+    storeId: String(row.store_id),
+    name: String(row.name),
+    category: String(row.category ?? 'General'),
+    pricePaise: Number(row.price_paise ?? 0),
+    quantity: Number(row.quantity ?? 0),
+    lowStockThreshold: Number(row.low_stock_threshold ?? 5),
+    imagePath,
+    imageUrl: getPublicCatalogImageUrl(imagePath),
+    imageSizeBytes: Number(row.image_size_bytes ?? 0),
+    notes: (row.notes as string | null) ?? null,
+    isActive: Boolean(row.is_active ?? true),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
+  }
+}
+
+export async function syncProfile(fullName?: string): Promise<void> {
+  const { error } = await supabase.rpc('sync_my_profile', {
+    p_full_name: fullName?.trim() || null
+  })
+  if (error) throw error
+}
+
+export async function fetchMyStores(userId: string): Promise<Store[]> {
+  const { data, error } = await supabase
+    .from('store_members')
+    .select(
+      'role, is_active, stores (id, name, slug, location, currency_symbol, join_code, allow_keeper_catalog_edit, created_at)'
+    )
+    .eq('user_id', userId)
+    .eq('is_active', true)
+    .order('created_at', { ascending: true })
+
+  if (error) throw error
+
+  const rows = (data ?? []) as unknown as RawStoreMemberRow[]
+  return rows
+    .filter((row) => row.stores !== null)
+    .map((row) => ({
+      id: row.stores!.id,
+      name: row.stores!.name,
+      slug: row.stores!.slug,
+      location: row.stores!.location,
+      currencySymbol: row.stores!.currency_symbol || '₹',
+      joinCode: row.stores!.join_code,
+      allowKeeperCatalogEdit: row.stores!.allow_keeper_catalog_edit,
+      role: row.role,
+      createdAt: row.stores!.created_at
+    }))
+}
+
+export async function createOfflineStore(input: {
+  name: string
+  location?: string
+  currencySymbol?: string
+  allowKeeperCatalogEdit?: boolean
+  fullName?: string
+}): Promise<string> {
+  const { data, error } = await supabase.rpc('create_offline_store', {
+    p_store_name: input.name,
+    p_location: input.location?.trim() || null,
+    p_currency_symbol: input.currencySymbol?.trim() || '₹',
+    p_allow_keeper_catalog_edit: Boolean(input.allowKeeperCatalogEdit),
+    p_full_name: input.fullName?.trim() || null
+  })
+  if (error) throw error
+  return String(data)
+}
+
+export async function joinStoreWithCode(joinCode: string, fullName?: string): Promise<string> {
+  const { data, error } = await supabase.rpc('join_store_with_code', {
+    p_join_code: joinCode,
+    p_full_name: fullName?.trim() || null
+  })
+  if (error) throw error
+  return String(data)
+}
+
+export async function updateStoreSettings(
+  storeId: string,
+  updates: {
+    name: string
+    location: string | null
+    currencySymbol: string
+    allowKeeperCatalogEdit: boolean
+  }
+): Promise<void> {
+  const { error } = await supabase
+    .from('stores')
+    .update({
+      name: updates.name.trim(),
+      location: updates.location?.trim() || null,
+      currency_symbol: updates.currencySymbol.trim() || '₹',
+      allow_keeper_catalog_edit: updates.allowKeeperCatalogEdit,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', storeId)
+
+  if (error) throw error
+}
+
+export async function regenerateStoreJoinCode(storeId: string): Promise<string> {
+  const { data, error } = await supabase.rpc('regenerate_store_join_code', {
+    p_store_id: storeId
+  })
+  if (error) throw error
+  return String(data)
+}
+
+export async function fetchStoreMembers(storeId: string): Promise<StoreMember[]> {
+  const { data: members, error } = await supabase
+    .from('store_members')
+    .select('id, store_id, user_id, role, is_active, created_at')
+    .eq('store_id', storeId)
+    .order('created_at', { ascending: true })
+
+  if (error) throw error
+
+  const userIds = (members ?? []).map((m) => String(m.user_id))
+  const profileMap = new Map<string, { fullName: string; email: string | null }>()
+
+  if (userIds.length > 0) {
+    const { data: profiles } = await supabase
+      .from('profiles')
+      .select('id, full_name, email')
+      .in('id', userIds)
+
+    for (const p of profiles ?? []) {
+      profileMap.set(String(p.id), {
+        fullName: String(p.full_name || 'Keeper'),
+        email: (p.email as string | null) ?? null
+      })
+    }
+  }
+
+  return (members ?? []).map((m) => {
+    const profile = profileMap.get(String(m.user_id))
+    return {
+      id: String(m.id),
+      storeId: String(m.store_id),
+      userId: String(m.user_id),
+      fullName: profile?.fullName ?? 'Stall Keeper',
+      email: profile?.email ?? null,
+      role: m.role as StoreRole,
+      isActive: Boolean(m.is_active),
+      createdAt: String(m.created_at)
+    }
+  })
+}
+
+export async function updateStoreMember(
+  memberId: string,
+  updates: { role?: StoreRole; isActive?: boolean }
+): Promise<void> {
+  const payload: Record<string, unknown> = {}
+  if (updates.role !== undefined) payload.role = updates.role
+  if (updates.isActive !== undefined) payload.is_active = updates.isActive
+
+  const { error } = await supabase
+    .from('store_members')
+    .update(payload)
+    .eq('id', memberId)
+
+  if (error) throw error
+}
+
+export async function removeStoreMember(memberId: string): Promise<void> {
+  const { error } = await supabase
+    .from('store_members')
+    .delete()
+    .eq('id', memberId)
+
+  if (error) throw error
+}
+
+export async function fetchStoreCategories(storeId: string): Promise<StoreCategory[]> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return readStoreCache(storeId).categories
+    }
+
+    const { data, error } = await supabase
+      .from('store_categories')
+      .select('id, store_id, name, sort_order, created_at')
+      .eq('store_id', storeId)
+      .order('sort_order', { ascending: true })
+      .order('name', { ascending: true })
+
+    if (error) throw error
+    const categories = (data ?? []).map((row) => ({
+      id: String(row.id),
+      storeId: String(row.store_id),
+      name: String(row.name),
+      sortOrder: Number(row.sort_order ?? 0),
+      createdAt: String(row.created_at)
+    }))
+    updateStoreCache(storeId, { categories })
+    return categories
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return readStoreCache(storeId).categories
+    }
+    throw err
+  }
+}
+
+export async function ensureStoreCategory(storeId: string, name: string): Promise<string> {
+  const clean = normalizeCategoryName(name)
+  const { data, error } = await supabase.rpc('ensure_store_category', {
+    p_store_id: storeId,
+    p_name: clean
+  })
+  if (error) throw error
+  return String(data)
+}
+
+export async function renameStoreCategory(categoryId: string, newName: string): Promise<void> {
+  const clean = normalizeCategoryName(newName)
+  const { error } = await supabase.rpc('rename_store_category', {
+    p_category_id: categoryId,
+    p_new_name: clean
+  })
+  if (error) throw error
+}
+
+export async function reorderStoreCategories(
+  orderedIds: string[]
+): Promise<void> {
+  await Promise.all(
+    orderedIds.map(async (id, index) => {
+      const { error } = await supabase
+        .from('store_categories')
+        .update({ sort_order: index })
+        .eq('id', id)
+      if (error) throw error
+    })
+  )
+}
+
+export async function deleteStoreCategory(input: {
+  storeId: string
+  categoryId: string
+  categoryName: string
+  reassignTo?: string
+}): Promise<void> {
+  if (input.reassignTo !== undefined) {
+    const { error: reassignErr } = await supabase.rpc('reassign_category_items', {
+      p_store_id: input.storeId,
+      p_old_name: input.categoryName,
+      p_new_name: normalizeCategoryName(input.reassignTo)
+    })
+    if (reassignErr) throw reassignErr
+  }
+
+  const { error } = await supabase
+    .from('store_categories')
+    .delete()
+    .eq('id', input.categoryId)
+
+  if (error) throw error
+}
+
+export async function fetchStoreItems(storeId: string, includeArchived = false): Promise<CatalogItem[]> {
+  const queue = readOfflineQueue(storeId)
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const cached = readStoreCache(storeId).items
+      const filtered = includeArchived ? cached : cached.filter((i) => i.isActive)
+      return applyPendingQueueToItems(filtered, queue)
+    }
+
+    let query = supabase
+      .from('items')
+      .select('*')
+      .eq('store_id', storeId)
+      .order('name', { ascending: true })
+
+    if (!includeArchived) {
+      query = query.eq('is_active', true)
+    }
+
+    const { data, error } = await query
+    if (error) throw error
+    const mapped = (data ?? []).map((row) => mapItem(row as Record<string, unknown>))
+    if (!includeArchived) {
+      updateStoreCache(storeId, { items: mapped })
+      void cacheCatalogImages(mapped.map((i) => i.imageUrl))
+    } else {
+      updateStoreCache(storeId, { items: mapped.filter((i) => i.isActive) })
+      void cacheCatalogImages(mapped.map((i) => i.imageUrl))
+    }
+    return applyPendingQueueToItems(mapped, queue)
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      const cached = readStoreCache(storeId).items
+      const filtered = includeArchived ? cached : cached.filter((i) => i.isActive)
+      return applyPendingQueueToItems(filtered, queue)
+    }
+    throw err
+  }
+}
+
+export async function uploadItemPhoto(
+  storeId: string,
+  file: File
+): Promise<{ path: string; sizeBytes: number }> {
+  const compressed = await compressCatalogImage(file)
+  const storagePath = `${storeId}/${compressed.fileName}`
+
+  const { error } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .upload(storagePath, compressed.blob, {
+      contentType: compressed.mimeType,
+      upsert: true,
+      cacheControl: '31536000'
+    })
+
+  if (error) throw error
+  return { path: storagePath, sizeBytes: compressed.sizeBytes }
+}
+
+async function safeRemoveStorageObject(imagePath: string | null): Promise<void> {
+  if (!imagePath) return
+  const { count } = await supabase
+    .from('items')
+    .select('id', { count: 'exact', head: true })
+    .eq('image_path', imagePath)
+
+  if ((count ?? 0) === 0) {
+    await supabase.storage.from(STORAGE_BUCKET).remove([imagePath])
+  }
+}
+
+export async function createCatalogItem(input: {
+  storeId: string
+  userId: string
+  name: string
+  category: string
+  pricePaise: number
+  quantity: number
+  lowStockThreshold: number
+  notes?: string
+  imageFile?: File | null
+}): Promise<CatalogItem> {
+  let uploaded: { path: string; sizeBytes: number } | null = null
+  if (input.imageFile) {
+    uploaded = await uploadItemPhoto(input.storeId, input.imageFile)
+  }
+
+  const normalizedCategory = normalizeCategoryName(input.category)
+  const { data, error } = await supabase
+    .from('items')
+    .insert({
+      store_id: input.storeId,
+      created_by_user_id: input.userId,
+      name: input.name.trim(),
+      category: normalizedCategory,
+      price_paise: input.pricePaise,
+      quantity: input.quantity,
+      low_stock_threshold: input.lowStockThreshold,
+      image_path: uploaded?.path ?? null,
+      image_size_bytes: uploaded?.sizeBytes ?? 0,
+      notes: input.notes?.trim() || null,
+      is_active: true
+    })
+    .select('*')
+    .single()
+
+  if (error) {
+    if (uploaded?.path) {
+      await supabase.storage.from(STORAGE_BUCKET).remove([uploaded.path])
+    }
+    throw error
+  }
+
+  await ensureStoreCategory(input.storeId, normalizedCategory).catch(() => null)
+  return mapItem(data as Record<string, unknown>)
+}
+
+export async function updateCatalogItem(input: {
+  item: CatalogItem
+  name: string
+  category: string
+  pricePaise: number
+  quantity: number
+  lowStockThreshold: number
+  notes?: string
+  isActive?: boolean
+  newImageFile?: File | null
+  removeImage?: boolean
+}): Promise<CatalogItem> {
+  const previousPath = input.item.imagePath
+  let nextPath = input.removeImage ? null : previousPath
+  let nextSizeBytes = input.removeImage ? 0 : input.item.imageSizeBytes
+
+  if (input.newImageFile) {
+    const uploaded = await uploadItemPhoto(input.item.storeId, input.newImageFile)
+    nextPath = uploaded.path
+    nextSizeBytes = uploaded.sizeBytes
+  }
+
+  const normalizedCategory = normalizeCategoryName(input.category)
+  const { data, error } = await supabase
+    .from('items')
+    .update({
+      name: input.name.trim(),
+      category: normalizedCategory,
+      price_paise: input.pricePaise,
+      quantity: input.quantity,
+      low_stock_threshold: input.lowStockThreshold,
+      image_path: nextPath,
+      image_size_bytes: nextSizeBytes,
+      notes: input.notes?.trim() || null,
+      is_active: input.isActive ?? input.item.isActive,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', input.item.id)
+    .select('*')
+    .single()
+
+  if (error) throw error
+
+  await ensureStoreCategory(input.item.storeId, normalizedCategory).catch(() => null)
+
+  if (previousPath && previousPath !== nextPath) {
+    await safeRemoveStorageObject(previousPath)
+  }
+
+  return mapItem(data as Record<string, unknown>)
+}
+
+export async function deleteCatalogItem(item: CatalogItem): Promise<void> {
+  const { error } = await supabase.from('items').delete().eq('id', item.id)
+  if (error) throw error
+  if (item.imagePath) {
+    await safeRemoveStorageObject(item.imagePath)
+  }
+}
+
+export async function adjustItemStock(
+  itemId: string,
+  delta: number,
+  reason: 'Restock' | 'ManualAdjust' = 'Restock',
+  offlineMeta?: { storeId: string; itemName: string; actorName?: string }
+): Promise<number> {
+  const queueOfflineRestock = () => {
+    if (!offlineMeta?.storeId) {
+      throw new Error('Offline restock requires an active store.')
+    }
+    const effective = applyPendingQueueToItems(
+      readStoreCache(offlineMeta.storeId).items,
+      readOfflineQueue(offlineMeta.storeId)
+    )
+    const target = effective.find((i) => i.id === itemId)
+    if (!target) {
+      throw new Error('Item not found in offline cache.')
+    }
+    const nextQty = target.quantity + delta
+    if (nextQty < 0) {
+      throw new Error(`Stock cannot go below 0 (current stock: ${target.quantity})`)
+    }
+    enqueueOfflineAction({
+      id: crypto.randomUUID(),
+      type: 'restock',
+      storeId: offlineMeta.storeId,
+      itemId,
+      itemName: offlineMeta.itemName || target.name,
+      delta,
+      reason,
+      actorName: offlineMeta.actorName || readOfflineAuthSnapshot()?.fullName || 'Staff',
+      createdAt: new Date().toISOString(),
+      syncError: null
+    })
+    return nextQty
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return queueOfflineRestock()
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('adjust_item_stock', {
+      p_item_id: itemId,
+      p_delta: delta,
+      p_reason: reason
+    })
+    if (error) throw error
+    return Number(data)
+  } catch (err) {
+    if (offlineMeta && isLikelyNetworkError(err)) {
+      return queueOfflineRestock()
+    }
+    throw err
+  }
+}
+
+export async function copyItemsToStore(input: {
+  sourceStoreId: string
+  targetStoreId: string
+  itemIds: string[]
+  startingQuantity: number
+}): Promise<number> {
+  const { data, error } = await supabase.rpc('copy_items_to_store', {
+    p_source_store_id: input.sourceStoreId,
+    p_target_store_id: input.targetStoreId,
+    p_item_ids: input.itemIds,
+    p_starting_quantity: input.startingQuantity
+  })
+  if (error) throw error
+  return Number(data)
+}
+
+export async function recordSale(input: {
+  storeId: string
+  paymentMethod: PaymentMethod
+  lines: { itemId: string; quantity: number }[]
+  note?: string
+  soldByName?: string
+}): Promise<{
+  saleId: string
+  totalPaise: number
+  totalItems: number
+  paymentMethod: PaymentMethod
+  queuedOffline?: boolean
+}> {
+  const payload = input.lines.map((line) => ({
+    item_id: line.itemId,
+    quantity: line.quantity
+  }))
+
+  const queueSaleOffline = () => {
+    const effective = applyPendingQueueToItems(
+      readStoreCache(input.storeId).items,
+      readOfflineQueue(input.storeId)
+    )
+    const itemMap = new Map(effective.map((i) => [i.id, i]))
+    const offlineLines: {
+      itemId: string
+      itemName: string
+      unitPricePaise: number
+      quantity: number
+    }[] = []
+    let totalPaise = 0
+    let totalItems = 0
+
+    for (const line of input.lines) {
+      const item = itemMap.get(line.itemId)
+      if (!item) {
+        throw new Error('One or more items were not found in the cached catalog.')
+      }
+      if (line.quantity <= 0) {
+        throw new Error('Sold quantity must be greater than zero.')
+      }
+      if (item.quantity < line.quantity) {
+        throw new Error(`Insufficient stock for "${item.name}": only ${item.quantity} left.`)
+      }
+      offlineLines.push({
+        itemId: item.id,
+        itemName: item.name,
+        unitPricePaise: item.pricePaise,
+        quantity: line.quantity
+      })
+      totalPaise += item.pricePaise * line.quantity
+      totalItems += line.quantity
+    }
+
+    const actionId = crypto.randomUUID()
+    const actorName = input.soldByName || readOfflineAuthSnapshot()?.fullName || 'Stall Keeper'
+
+    enqueueOfflineAction({
+      id: actionId,
+      type: 'sale',
+      storeId: input.storeId,
+      paymentMethod: input.paymentMethod,
+      lines: offlineLines,
+      note: input.note?.trim() || null,
+      soldByName: actorName,
+      totalPaise,
+      totalItems,
+      createdAt: new Date().toISOString(),
+      syncError: null
+    })
+
+    return {
+      saleId: `offline-${actionId}`,
+      totalPaise,
+      totalItems,
+      paymentMethod: input.paymentMethod,
+      queuedOffline: true
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return queueSaleOffline()
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('record_sale', {
+      p_store_id: input.storeId,
+      p_payment_method: input.paymentMethod,
+      p_items: payload,
+      p_note: input.note?.trim() || null
+    })
+    if (error) throw error
+    return data as {
+      saleId: string
+      totalPaise: number
+      totalItems: number
+      paymentMethod: PaymentMethod
+    }
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return queueSaleOffline()
+    }
+    throw err
+  }
+}
+
+export async function voidSale(saleId: string): Promise<void> {
+  const { error } = await supabase.rpc('void_sale', {
+    p_sale_id: saleId
+  })
+  if (error) throw error
+}
+
+export async function fetchStoreSales(storeId: string, limit = 150): Promise<SaleRecord[]> {
+  const pendingSales = buildPendingSaleRecords(readOfflineQueue(storeId))
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return [...pendingSales, ...readStoreCache(storeId).sales]
+    }
+
+    const { data, error } = await supabase
+      .from('sales')
+      .select(
+        'id, store_id, sold_by_name, payment_method, total_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise)'
+      )
+      .eq('store_id', storeId)
+      .order('created_at', { ascending: false })
+      .limit(limit)
+
+    if (error) throw error
+
+    const serverSales = (data ?? []).map((row) => {
+      const rawItems = Array.isArray(row.sale_items) ? row.sale_items : []
+      return {
+        id: String(row.id),
+        storeId: String(row.store_id),
+        soldByName: String(row.sold_by_name ?? 'Stall Keeper'),
+        paymentMethod: row.payment_method as PaymentMethod,
+        totalPaise: Number(row.total_paise ?? 0),
+        totalItems: Number(row.total_items ?? 0),
+        note: (row.note as string | null) ?? null,
+        status: row.status as 'Completed' | 'Voided',
+        voidedAt: (row.voided_at as string | null) ?? null,
+        createdAt: String(row.created_at),
+        items: rawItems.map((si) => ({
+          id: String(si.id),
+          saleId: String(si.sale_id),
+          itemId: (si.item_id as string | null) ?? null,
+          itemNameSnapshot: String(si.item_name_snapshot),
+          unitPricePaise: Number(si.unit_price_paise ?? 0),
+          quantity: Number(si.quantity ?? 0),
+          lineTotalPaise: Number(si.line_total_paise ?? 0)
+        }))
+      }
+    })
+    updateStoreCache(storeId, { sales: serverSales })
+    return [...pendingSales, ...serverSales]
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return [...pendingSales, ...readStoreCache(storeId).sales]
+    }
+    throw err
+  }
+}
+
+export async function fetchStockMovements(storeId: string, limit = 80): Promise<StockMovement[]> {
+  const queue = readOfflineQueue(storeId)
+  const cachedItems = readStoreCache(storeId).items
+  const pendingMovements = buildPendingMovementRecords(cachedItems, queue)
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return [...pendingMovements, ...readStoreCache(storeId).movements]
+    }
+
+    const { data, error } = await supabase
+      .from('stock_movements')
+      .select('*')
+      .eq('store_id', storeId)
+      .order('created_at', { ascending: false })
+      .limit(limit)
+
+    if (error) throw error
+
+    const serverMovements = (data ?? []).map((m) => ({
+      id: String(m.id),
+      storeId: String(m.store_id),
+      itemId: (m.item_id as string | null) ?? null,
+      itemNameSnapshot: String(m.item_name_snapshot),
+      actorName: String(m.actor_name ?? 'Staff'),
+      delta: Number(m.delta),
+      balanceAfter: Number(m.balance_after),
+      reason: m.reason as StockMovement['reason'],
+      referenceSaleId: (m.reference_sale_id as string | null) ?? null,
+      createdAt: String(m.created_at)
+    }))
+    updateStoreCache(storeId, { movements: serverMovements })
+    return [...pendingMovements, ...serverMovements]
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return [...pendingMovements, ...readStoreCache(storeId).movements]
+    }
+    throw err
+  }
+}
+
+export interface SyncQueueSummary {
+  syncedCount: number
+  failedCount: number
+  remainingCount: number
+}
+
+const activeSyncPromises = new Map<string, Promise<SyncQueueSummary>>()
+
+export async function syncStoreOfflineQueue(storeId: string): Promise<SyncQueueSummary> {
+  if (!storeId) return { syncedCount: 0, failedCount: 0, remainingCount: 0 }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const remaining = readOfflineQueue(storeId).length
+    return { syncedCount: 0, failedCount: 0, remainingCount: remaining }
+  }
+
+  const existing = activeSyncPromises.get(storeId)
+  if (existing) return existing
+
+  const run = (async (): Promise<SyncQueueSummary> => {
+    const queue = readOfflineQueue(storeId)
+    if (queue.length === 0) {
+      return { syncedCount: 0, failedCount: 0, remainingCount: 0 }
+    }
+
+    const { data: sessData } = await supabase.auth.getSession()
+    if (!sessData.session) {
+      return { syncedCount: 0, failedCount: 0, remainingCount: queue.length }
+    }
+
+    let syncedCount = 0
+    let failedCount = 0
+
+    for (const action of queue) {
+      try {
+        if (action.type === 'sale') {
+          const payload = action.lines.map((line) => ({
+            item_id: line.itemId,
+            quantity: line.quantity
+          }))
+          const { error } = await supabase.rpc('record_sale', {
+            p_store_id: action.storeId,
+            p_payment_method: action.paymentMethod,
+            p_items: payload,
+            p_note: action.note
+          })
+          if (error) throw error
+        } else if (action.type === 'restock') {
+          const { error } = await supabase.rpc('adjust_item_stock', {
+            p_item_id: action.itemId,
+            p_delta: action.delta,
+            p_reason: action.reason
+          })
+          if (error) throw error
+        }
+        removeOfflineAction(storeId, action.id)
+        syncedCount += 1
+      } catch (err) {
+        if (isLikelyNetworkError(err)) {
+          break
+        }
+        failedCount += 1
+        setOfflineActionError(
+          storeId,
+          action.id,
+          err instanceof Error ? err.message : 'Sync conflict'
+        )
+      }
+    }
+
+    return {
+      syncedCount,
+      failedCount,
+      remainingCount: readOfflineQueue(storeId).length
+    }
+  })().finally(() => {
+    activeSyncPromises.delete(storeId)
+  })
+
+  activeSyncPromises.set(storeId, run)
+  return run
+}

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="32" fill="url(#pbGrad)" />
+  <defs>
+    <linearGradient id="pbGrad" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9333ea" />
+      <stop offset="100%" stop-color="#581c87" />
+    </linearGradient>
+  </defs>
+  <ellipse cx="46" cy="46" rx="16" ry="11" transform="rotate(-24 46 46)" fill="#f3e8ff" fill-opacity="0.92" />
+  <ellipse cx="82" cy="46" rx="16" ry="11" transform="rotate(24 82 46)" fill="#f3e8ff" fill-opacity="0.92" />
+  <ellipse cx="64" cy="70" rx="22" ry="26" fill="#fbbf24" />
+  <rect x="44" y="61" width="40" height="7" rx="3.5" fill="#3b0764" />
+  <rect x="45" y="75" width="38" height="7" rx="3.5" fill="#3b0764" />
+  <circle cx="64" cy="48" r="11" fill="#3b0764" />
+  <circle cx="60" cy="47" r="2.2" fill="#fffbeb" />
+  <circle cx="68" cy="47" r="2.2" fill="#fffbeb" />
+</svg>

@@ -1,0 +1,975 @@
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  AlertTriangle,
+  Archive,
+  Camera,
+  Copy,
+  Edit3,
+  ImageOff,
+  Package,
+  PackagePlus,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Trash2
+} from 'lucide-react'
+import { useAuth } from '../../app/AuthContext'
+import {
+  adjustItemStock,
+  copyItemsToStore,
+  createCatalogItem,
+  deleteCatalogItem,
+  fetchStoreCategories,
+  fetchStoreItems,
+  updateCatalogItem
+} from '../../lib/posService'
+import {
+  formatBytes,
+  formatMoney,
+  getStockStatus,
+  mergeDisplayCategories,
+  parsePriceToPaise
+} from '../../lib/validation'
+import type { CatalogItem } from '../../types/api'
+import { CategoryManagerModal } from '../../components/categories/CategoryManagerModal'
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  Modal,
+  PageLoader
+} from '../../components/ui/UiPrimitives'
+
+interface ItemFormState {
+  name: string
+  category: string
+  price: string
+  quantity: string
+  lowStockThreshold: string
+  notes: string
+  imageFile: File | null
+  removeImage: boolean
+}
+
+const EMPTY_FORM: ItemFormState = {
+  name: '',
+  category: '',
+  price: '',
+  quantity: '10',
+  lowStockThreshold: '5',
+  notes: '',
+  imageFile: null,
+  removeImage: false
+}
+
+export function InventoryPage() {
+  const { user, stores, activeStore } = useAuth()
+  const queryClient = useQueryClient()
+
+  const storeId = activeStore?.id ?? ''
+  const currency = activeStore?.currencySymbol ?? '₹'
+  const canEdit =
+    activeStore?.role === 'Owner' ||
+    activeStore?.role === 'Manager' ||
+    Boolean(activeStore?.allowKeeperCatalogEdit)
+  const canDelete = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
+
+  const [search, setSearch] = useState('')
+  const [selectedCategory, setSelectedCategory] = useState('All')
+  const [showArchived, setShowArchived] = useState(false)
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false)
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [editingItem, setEditingItem] = useState<CatalogItem | null>(null)
+  const [form, setForm] = useState<ItemFormState>(EMPTY_FORM)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
+
+  const [restockTarget, setRestockTarget] = useState<CatalogItem | null>(null)
+  const [restockDelta, setRestockDelta] = useState('10')
+  const [restockError, setRestockError] = useState<string | null>(null)
+
+  const [deleteTarget, setDeleteTarget] = useState<CatalogItem | null>(null)
+
+  const [copyOpen, setCopyOpen] = useState(false)
+  const [sourceStoreId, setSourceStoreId] = useState('')
+  const [selectedCopyIds, setSelectedCopyIds] = useState<Record<string, boolean>>({})
+  const [copyStartingQty, setCopyStartingQty] = useState('5')
+  const [copyStatus, setCopyStatus] = useState<string | null>(null)
+
+  const { data: items = [], isLoading } = useQuery({
+    queryKey: ['items', storeId, showArchived],
+    queryFn: () => fetchStoreItems(storeId, showArchived),
+    enabled: Boolean(storeId)
+  })
+
+  const { data: customCategories = [] } = useQuery({
+    queryKey: ['categories', storeId],
+    queryFn: () => fetchStoreCategories(storeId),
+    enabled: Boolean(storeId)
+  })
+
+  const availableCategories = useMemo(
+    () => mergeDisplayCategories(customCategories, items),
+    [customCategories, items]
+  )
+
+  const otherStores = useMemo(
+    () => stores.filter((s) => s.id !== storeId),
+    [stores, storeId]
+  )
+
+  const { data: sourceItems = [], isLoading: loadingSourceItems } = useQuery({
+    queryKey: ['items', sourceStoreId, false],
+    queryFn: () => fetchStoreItems(sourceStoreId, false),
+    enabled: Boolean(copyOpen && sourceStoreId)
+  })
+
+  useEffect(() => {
+    if (!form.imageFile) {
+      setPreviewUrl(editingItem && !form.removeImage ? editingItem.imageUrl : null)
+      return
+    }
+    const url = URL.createObjectURL(form.imageFile)
+    setPreviewUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [form.imageFile, form.removeImage, editingItem])
+
+  const filteredItems = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    return items.filter((i) => {
+      if (selectedCategory !== 'All' && i.category !== selectedCategory) return false
+      if (!term) return true
+      return (
+        i.name.toLowerCase().includes(term) ||
+        i.category.toLowerCase().includes(term) ||
+        (i.notes ?? '').toLowerCase().includes(term)
+      )
+    })
+  }, [items, search, selectedCategory])
+
+  const stats = useMemo(() => {
+    const active = items.filter((i) => i.isActive)
+    let totalUnits = 0
+    let lowCount = 0
+    let outCount = 0
+    let stockValuePaise = 0
+
+    for (const item of active) {
+      totalUnits += item.quantity
+      stockValuePaise += item.pricePaise * item.quantity
+      const st = getStockStatus(item)
+      if (st === 'low') lowCount += 1
+      if (st === 'out') outCount += 1
+    }
+
+    return {
+      itemCount: active.length,
+      totalUnits,
+      lowCount,
+      outCount,
+      stockValuePaise
+    }
+  }, [items])
+
+  const openCreateModal = () => {
+    setEditingItem(null)
+    setForm({
+      ...EMPTY_FORM,
+      category: availableCategories[0] ?? ''
+    })
+    setFormError(null)
+    setEditorOpen(true)
+  }
+
+  const openEditModal = (item: CatalogItem) => {
+    setEditingItem(item)
+    setForm({
+      name: item.name,
+      category: item.category,
+      price: (item.pricePaise / 100).toString(),
+      quantity: item.quantity.toString(),
+      lowStockThreshold: item.lowStockThreshold.toString(),
+      notes: item.notes ?? '',
+      imageFile: null,
+      removeImage: false
+    })
+    setFormError(null)
+    setEditorOpen(true)
+  }
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null
+    if (file) {
+      setForm((prev) => ({ ...prev, imageFile: file, removeImage: false }))
+    }
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      if (!storeId || !user) throw new Error('Store session missing')
+      const pricePaise = parsePriceToPaise(form.price)
+      if (Number.isNaN(pricePaise)) {
+        throw new Error('Please enter a valid non-negative price')
+      }
+      const quantity = Math.max(0, Math.floor(Number(form.quantity)))
+      if (!Number.isFinite(quantity)) {
+        throw new Error('Please enter a valid stock quantity')
+      }
+      const lowStockThreshold = Math.max(0, Math.floor(Number(form.lowStockThreshold) || 0))
+      if (form.name.trim().length < 1) {
+        throw new Error('Please enter an item name')
+      }
+
+      if (editingItem) {
+        return updateCatalogItem({
+          item: editingItem,
+          name: form.name,
+          category: form.category,
+          pricePaise,
+          quantity,
+          lowStockThreshold,
+          notes: form.notes,
+          newImageFile: form.imageFile,
+          removeImage: form.removeImage
+        })
+      }
+
+      return createCatalogItem({
+        storeId,
+        userId: user.id,
+        name: form.name,
+        category: form.category,
+        pricePaise,
+        quantity,
+        lowStockThreshold,
+        notes: form.notes,
+        imageFile: form.imageFile
+      })
+    },
+    onSuccess: () => {
+      setEditorOpen(false)
+      setFormError(null)
+      queryClient.invalidateQueries({ queryKey: ['items', storeId] })
+      queryClient.invalidateQueries({ queryKey: ['categories', storeId] })
+    },
+    onError: (err) => {
+      setFormError(err instanceof Error ? err.message : 'Unable to save item')
+    }
+  })
+
+  const restockMutation = useMutation({
+    mutationFn: async ({ itemId, delta }: { itemId: string; delta: number }) => {
+      const target = items.find((i) => i.id === itemId)
+      const actorName =
+        (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name.trim()) ||
+        user?.email?.split('@')[0] ||
+        'Staff'
+      return adjustItemStock(itemId, delta, delta > 0 ? 'Restock' : 'ManualAdjust', {
+        storeId,
+        itemName: target?.name ?? 'Item',
+        actorName
+      })
+    },
+    onSuccess: () => {
+      setRestockTarget(null)
+      setRestockError(null)
+      queryClient.invalidateQueries({ queryKey: ['items', storeId] })
+      queryClient.invalidateQueries({ queryKey: ['stock-movements', storeId] })
+    },
+    onError: (err) => {
+      setRestockError(err instanceof Error ? err.message : 'Unable to update stock')
+    }
+  })
+
+  const archiveMutation = useMutation({
+    mutationFn: async (item: CatalogItem) =>
+      updateCatalogItem({
+        item,
+        name: item.name,
+        category: item.category,
+        pricePaise: item.pricePaise,
+        quantity: item.quantity,
+        lowStockThreshold: item.lowStockThreshold,
+        notes: item.notes ?? undefined,
+        isActive: !item.isActive
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['items', storeId] })
+    }
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: async (item: CatalogItem) => deleteCatalogItem(item),
+    onSuccess: () => {
+      setDeleteTarget(null)
+      queryClient.invalidateQueries({ queryKey: ['items', storeId] })
+    }
+  })
+
+  const copyMutation = useMutation({
+    mutationFn: async () => {
+      const ids = Object.entries(selectedCopyIds)
+        .filter(([, checked]) => checked)
+        .map(([id]) => id)
+      if (!sourceStoreId || !storeId || ids.length === 0) {
+        throw new Error('Select at least one item to copy')
+      }
+      return copyItemsToStore({
+        sourceStoreId,
+        targetStoreId: storeId,
+        itemIds: ids,
+        startingQuantity: Math.max(0, Math.floor(Number(copyStartingQty) || 0))
+      })
+    },
+    onSuccess: (count) => {
+      setCopyOpen(false)
+      setSelectedCopyIds({})
+      setCopyStatus(`Copied ${count} item${count === 1 ? '' : 's'} into ${activeStore?.name ?? 'this store'}.`)
+      queryClient.invalidateQueries({ queryKey: ['items', storeId] })
+    }
+  })
+
+  const handleSaveSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    saveMutation.mutate()
+  }
+
+  if (isLoading) return <PageLoader label="Loading inventory..." />
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-extrabold text-slate-900 sm:text-2xl">Items &amp; Stock</h1>
+          <p className="text-xs text-slate-500 sm:text-sm">
+            Upload compressed photos, set stall prices, and restock quantities for{' '}
+            <strong className="text-slate-700">{activeStore?.name}</strong>.
+          </p>
+        </div>
+
+        {canEdit && (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCategoryModalOpen(true)}
+            >
+              <SlidersHorizontal className="h-4 w-4 text-plum-600" />
+              Categories
+            </Button>
+            {otherStores.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSourceStoreId(otherStores[0].id)
+                  setSelectedCopyIds({})
+                  setCopyOpen(true)
+                }}
+              >
+                <Copy className="h-4 w-4 text-plum-600" />
+                Copy from Another Store
+              </Button>
+            )}
+            <Button size="sm" onClick={openCreateModal}>
+              <PackagePlus className="h-4 w-4" />
+              Add Item
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {!canEdit && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+          You are signed in as a <strong>Keeper</strong> with sell-only catalog permissions. Ask the store Owner to edit prices or add new items.
+        </div>
+      )}
+
+      {copyStatus && (
+        <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+          <span>{copyStatus}</span>
+          <button type="button" onClick={() => setCopyStatus(null)} className="underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Card className="p-3.5">
+          <div className="text-xs font-semibold text-slate-500">Active Items</div>
+          <div className="mt-1 text-xl font-extrabold text-slate-900">{stats.itemCount}</div>
+        </Card>
+        <Card className="p-3.5">
+          <div className="text-xs font-semibold text-slate-500">Total Stock Units</div>
+          <div className="mt-1 text-xl font-extrabold text-slate-900">{stats.totalUnits}</div>
+        </Card>
+        <Card className="p-3.5">
+          <div className="text-xs font-semibold text-slate-500">Low / Out of Stock</div>
+          <div className="mt-1 flex items-center gap-2 text-xl font-extrabold text-amber-700">
+            <span>{stats.lowCount + stats.outCount}</span>
+            {stats.outCount > 0 && <Badge tone="red">{stats.outCount} out</Badge>}
+          </div>
+        </Card>
+        <Card className="p-3.5">
+          <div className="text-xs font-semibold text-slate-500">Retail Stock Value</div>
+          <div className="mt-1 text-xl font-extrabold text-plum-900">
+            {formatMoney(stats.stockValuePaise, currency)}
+          </div>
+        </Card>
+      </div>
+
+      {/* Search & Archive Toggle */}
+      <Card className="p-3 sm:p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search items by name or category..."
+              className="w-full rounded-xl border border-plum-200 bg-plum-50/40 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-plum-500 focus:bg-white"
+            />
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-600">
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => setShowArchived(e.target.checked)}
+              className="h-4 w-4 rounded border-plum-300 text-plum-700 focus:ring-plum-500"
+            />
+            Show archived items
+          </label>
+        </div>
+
+        {(availableCategories.length > 0 || canEdit) && (
+          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+            {['All', ...availableCategories].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setSelectedCategory(cat)}
+                className={`shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                  selectedCategory === cat
+                    ? 'border-plum-700 bg-plum-100 text-plum-900'
+                    : 'border-plum-100 bg-white text-slate-600 hover:bg-plum-50'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {filteredItems.length === 0 ? (
+        <EmptyState
+          icon={<Package className="h-7 w-7" />}
+          title="No items found"
+          description={
+            items.length === 0
+              ? 'Add your first stall item with photo, price, and starting quantity.'
+              : 'No items match your search filter.'
+          }
+          action={
+            canEdit && items.length === 0 ? (
+              <Button onClick={openCreateModal}>
+                <PackagePlus className="h-4 w-4" />
+                Add First Item
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {filteredItems.map((item) => {
+            const st = getStockStatus(item)
+            return (
+              <Card
+                key={item.id}
+                className={`flex gap-3 p-3 sm:p-4 ${!item.isActive ? 'opacity-60' : ''}`}
+              >
+                <div className="h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-plum-50">
+                  {item.imageUrl ? (
+                    <img
+                      src={item.imageUrl}
+                      alt={item.name}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-plum-300">
+                      <ImageOff className="h-7 w-7" />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex min-w-0 flex-1 flex-col justify-between">
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-plum-600">
+                          {item.category}
+                        </div>
+                        <h3 className="truncate text-sm font-bold text-slate-900 sm:text-base">
+                          {item.name}
+                        </h3>
+                      </div>
+                      <div className="shrink-0 text-base font-extrabold text-plum-950">
+                        {formatMoney(item.pricePaise, currency)}
+                      </div>
+                    </div>
+
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {!item.isActive && <Badge tone="neutral">Archived</Badge>}
+                      {st === 'out' && <Badge tone="red">Out of stock (0)</Badge>}
+                      {st === 'low' && (
+                        <Badge tone="amber">
+                          <AlertTriangle className="h-3 w-3" />
+                          Low: {item.quantity} left
+                        </Badge>
+                      )}
+                      {st === 'ok' && <Badge tone="green">{item.quantity} in stock</Badge>}
+                      {item.imageSizeBytes > 0 && (
+                        <span className="text-[11px] text-slate-400">
+                          {formatBytes(item.imageSizeBytes)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {canEdit && (
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setRestockTarget(item)
+                          setRestockDelta('10')
+                          setRestockError(null)
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Restock
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => openEditModal(item)}>
+                        <Edit3 className="h-3.5 w-3.5" />
+                        Edit
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={() => archiveMutation.mutate(item)}
+                        title={item.isActive ? 'Archive item' : 'Restore item'}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-plum-50 hover:text-plum-700"
+                      >
+                        <Archive className="h-4 w-4" />
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(item)}
+                          title="Delete item"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </Card>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Add / Edit Item Modal */}
+      <Modal
+        open={editorOpen}
+        onClose={() => setEditorOpen(false)}
+        title={editingItem ? `Edit ${editingItem.name}` : 'Add Stall Item'}
+        subtitle="Photos are compressed automatically in your browser to save free storage."
+      >
+        <form onSubmit={handleSaveSubmit} className="space-y-4">
+          {/* Image Picker */}
+          <div className="flex items-center gap-4">
+            <div className="h-24 w-24 shrink-0 overflow-hidden rounded-2xl border border-plum-200 bg-plum-50">
+              {previewUrl ? (
+                <img src={previewUrl} alt="Preview" className="h-full w-full object-cover" />
+              ) : (
+                <div className="flex h-full w-full flex-col items-center justify-center text-plum-400">
+                  <Camera className="h-6 w-6" />
+                  <span className="mt-1 text-[10px] font-semibold">Photo</span>
+                </div>
+              )}
+            </div>
+            <div className="flex-1 space-y-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-plum-200 bg-plum-50 px-3.5 py-2 text-xs font-bold text-plum-800 hover:bg-plum-100">
+                <Camera className="h-4 w-4" />
+                {previewUrl ? 'Change Photo' : 'Take or Upload Photo'}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+              </label>
+              {previewUrl && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setForm((prev) => ({ ...prev, imageFile: null, removeImage: true }))}
+                    className="text-xs font-semibold text-rose-600 hover:underline"
+                  >
+                    Remove photo
+                  </button>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-400">
+                JPG, PNG, or WebP · Compressed to ~50–120 KB WebP before upload.
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Item Name *</label>
+            <input
+              type="text"
+              required
+              value={form.name}
+              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+              placeholder="e.g. Pearl Butterfly Claw Clip"
+              className="w-full rounded-xl border border-plum-200 px-3.5 py-2.5 text-sm outline-none focus:border-plum-500"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="block text-xs font-semibold text-slate-700">Category</label>
+              <button
+                type="button"
+                onClick={() => setCategoryModalOpen(true)}
+                className="text-xs font-bold text-plum-700 hover:underline"
+              >
+                Customize categories
+              </button>
+            </div>
+            <input
+              type="text"
+              value={form.category}
+              onChange={(e) => setForm((p) => ({ ...p, category: e.target.value }))}
+              placeholder="Type your own category (e.g. Snacks, Accessories, Drinks)"
+              className="w-full rounded-xl border border-plum-200 px-3.5 py-2 text-sm outline-none focus:border-plum-500"
+            />
+            {availableCategories.length > 0 ? (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {availableCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setForm((p) => ({ ...p, category: cat }))}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      form.category === cat
+                        ? 'bg-plum-700 text-white'
+                        : 'bg-plum-50 text-plum-700 hover:bg-plum-100'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Any category name you type here will be saved to your store&apos;s custom category list.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Price ({currency}) *
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0"
+                required
+                value={form.price}
+                onChange={(e) => setForm((p) => ({ ...p, price: e.target.value }))}
+                placeholder="120"
+                className="w-full rounded-xl border border-plum-200 px-3 py-2 text-sm font-bold outline-none focus:border-plum-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Quantity *</label>
+              <input
+                type="number"
+                inputMode="numeric"
+                min="0"
+                step="1"
+                required
+                value={form.quantity}
+                onChange={(e) => setForm((p) => ({ ...p, quantity: e.target.value }))}
+                className="w-full rounded-xl border border-plum-200 px-3 py-2 text-sm font-bold outline-none focus:border-plum-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Low Alert</label>
+              <input
+                type="number"
+                inputMode="numeric"
+                min="0"
+                step="1"
+                value={form.lowStockThreshold}
+                onChange={(e) => setForm((p) => ({ ...p, lowStockThreshold: e.target.value }))}
+                className="w-full rounded-xl border border-plum-200 px-3 py-2 text-sm outline-none focus:border-plum-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Notes for Stall Keepers (optional)
+            </label>
+            <input
+              type="text"
+              value={form.notes}
+              onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+              placeholder="e.g. Box 2 · Matte pastel colors"
+              className="w-full rounded-xl border border-plum-200 px-3.5 py-2 text-sm outline-none focus:border-plum-500"
+            />
+          </div>
+
+          {formError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+              {formError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="outline" type="button" onClick={() => setEditorOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={saveMutation.isPending}>
+              {editingItem ? 'Save Changes' : 'Add to Catalog'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Quick Restock Modal */}
+      <Modal
+        open={Boolean(restockTarget)}
+        onClose={() => setRestockTarget(null)}
+        title={`Restock ${restockTarget?.name ?? ''}`}
+        subtitle={`Current stock: ${restockTarget?.quantity ?? 0} pcs`}
+        maxWidth="max-w-sm"
+      >
+        {restockTarget && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-4 gap-2">
+              {[5, 10, 20, 50].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setRestockDelta(String(amt))}
+                  className={`rounded-xl border py-2 text-xs font-bold transition ${
+                    restockDelta === String(amt)
+                      ? 'border-plum-700 bg-plum-100 text-plum-900'
+                      : 'border-plum-200 bg-white text-slate-700 hover:bg-plum-50'
+                  }`}
+                >
+                  +{amt}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Quantity Change (use negative to subtract)
+              </label>
+              <input
+                type="number"
+                value={restockDelta}
+                onChange={(e) => setRestockDelta(e.target.value)}
+                className="w-full rounded-xl border border-plum-200 px-3.5 py-2.5 text-base font-bold outline-none focus:border-plum-500"
+              />
+            </div>
+
+            {restockError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {restockError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setRestockTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                loading={restockMutation.isPending}
+                onClick={() => {
+                  const delta = Math.trunc(Number(restockDelta))
+                  if (!Number.isFinite(delta) || delta === 0) {
+                    setRestockError('Enter a non-zero quantity change')
+                    return
+                  }
+                  restockMutation.mutate({ itemId: restockTarget.id, delta })
+                }}
+              >
+                Update Stock
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Copy Items Between Offline Stores Modal */}
+      <Modal
+        open={copyOpen}
+        onClose={() => setCopyOpen(false)}
+        title="Copy Catalog Items from Another Store"
+        subtitle={`Imports item names, photos & prices into ${activeStore?.name ?? ''} without duplicating image storage.`}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Source Store</label>
+              <select
+                value={sourceStoreId}
+                onChange={(e) => {
+                  setSourceStoreId(e.target.value)
+                  setSelectedCopyIds({})
+                }}
+                className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-sm outline-none focus:border-plum-500"
+              >
+                {otherStores.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Starting Qty Here
+              </label>
+              <input
+                type="number"
+                inputMode="numeric"
+                min="0"
+                value={copyStartingQty}
+                onChange={(e) => setCopyStartingQty(e.target.value)}
+                className="w-full rounded-xl border border-plum-200 px-3 py-2 text-sm font-bold outline-none focus:border-plum-500"
+              />
+            </div>
+          </div>
+
+          <div className="max-h-60 space-y-2 overflow-y-auto rounded-xl border border-plum-100 p-2">
+            {loadingSourceItems ? (
+              <p className="p-4 text-center text-xs text-slate-400">Loading source items...</p>
+            ) : sourceItems.length === 0 ? (
+              <p className="p-4 text-center text-xs text-slate-400">
+                No active items in that store yet.
+              </p>
+            ) : (
+              sourceItems.map((si) => (
+                <label
+                  key={si.id}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 hover:bg-plum-50"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedCopyIds[si.id])}
+                      onChange={(e) =>
+                        setSelectedCopyIds((prev) => ({ ...prev, [si.id]: e.target.checked }))
+                      }
+                      className="h-4 w-4 rounded border-plum-300 text-plum-700"
+                    />
+                    <span className="truncate text-sm font-semibold text-slate-800">{si.name}</span>
+                  </div>
+                  <span className="text-xs font-bold text-plum-700">
+                    {formatMoney(si.pricePaise, currency)}
+                  </span>
+                </label>
+              ))
+            )}
+          </div>
+
+          {copyMutation.isError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {copyMutation.error instanceof Error ? copyMutation.error.message : 'Copy failed'}
+            </div>
+          )}
+
+          <div className="flex justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const all: Record<string, boolean> = {}
+                sourceItems.forEach((i) => {
+                  all[i.id] = true
+                })
+                setSelectedCopyIds(all)
+              }}
+              className="text-xs font-bold text-plum-700 hover:underline"
+            >
+              Select All ({sourceItems.length})
+            </button>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setCopyOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                loading={copyMutation.isPending}
+                onClick={() => copyMutation.mutate()}
+              >
+                Copy Selected
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Item Permanently?"
+        description={`Delete "${deleteTarget?.name ?? ''}" from this store? Past sale receipts keep the item name snapshot, or you can Archive instead to hide it from the catalog.`}
+        confirmLabel="Delete Item"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget)
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      <CategoryManagerModal
+        open={categoryModalOpen}
+        onClose={() => setCategoryModalOpen(false)}
+        storeId={storeId}
+        storeName={activeStore?.name}
+        categories={customCategories}
+        items={items}
+        onCategoryRenamed={(oldName, newName) => {
+          if (selectedCategory.toLowerCase() === oldName.toLowerCase()) {
+            setSelectedCategory(newName)
+          }
+          if (form.category.toLowerCase() === oldName.toLowerCase()) {
+            setForm((p) => ({ ...p, category: newName }))
+          }
+        }}
+        onCategoryDeleted={(oldName) => {
+          if (selectedCategory.toLowerCase() === oldName.toLowerCase()) {
+            setSelectedCategory('All')
+          }
+        }}
+      />
+    </div>
+  )
+}

@@ -1,0 +1,131 @@
+export type StoreRole = 'Owner' | 'Manager' | 'Keeper'
+export type PaymentMethod = 'Cash' | 'UPI'
+export type SaleStatus = 'Completed' | 'Voided'
+export type StockReason = 'InitialStock' | 'Restock' | 'Sale' | 'VoidRestore' | 'ManualAdjust'
+
+export interface Store {
+  id: string
+  name: string
+  slug: string
+  location: string | null
+  currencySymbol: string
+  joinCode: string
+  allowKeeperCatalogEdit: boolean
+  role: StoreRole
+  createdAt: string
+}
+
+export interface StoreMember {
+  id: string
+  storeId: string
+  userId: string
+  fullName: string
+  email: string | null
+  role: StoreRole
+  isActive: boolean
+  createdAt: string
+}
+
+export interface StoreCategory {
+  id: string
+  storeId: string
+  name: string
+  sortOrder: number
+  createdAt: string
+}
+
+export interface CatalogItem {
+  id: string
+  storeId: string
+  name: string
+  category: string
+  pricePaise: number
+  quantity: number
+  lowStockThreshold: number
+  imagePath: string | null
+  imageUrl: string | null
+  imageSizeBytes: number
+  notes: string | null
+  isActive: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaleItemLine {
+  id: string
+  saleId: string
+  itemId: string | null
+  itemNameSnapshot: string
+  unitPricePaise: number
+  quantity: number
+  lineTotalPaise: number
+}
+
+export interface SaleRecord {
+  id: string
+  storeId: string
+  soldByName: string
+  paymentMethod: PaymentMethod
+  totalPaise: number
+  totalItems: number
+  note: string | null
+  status: SaleStatus
+  voidedAt: string | null
+  createdAt: string
+  items: SaleItemLine[]
+  isPendingSync?: boolean
+  syncError?: string | null
+}
+
+export interface StockMovement {
+  id: string
+  storeId: string
+  itemId: string | null
+  itemNameSnapshot: string
+  actorName: string
+  delta: number
+  balanceAfter: number
+  reason: StockReason
+  referenceSaleId: string | null
+  createdAt: string
+  isPendingSync?: boolean
+}
+
+export interface PendingOfflineSaleLine {
+  itemId: string
+  itemName: string
+  unitPricePaise: number
+  quantity: number
+}
+
+export type PendingOfflineAction =
+  | {
+      id: string
+      type: 'sale'
+      storeId: string
+      paymentMethod: PaymentMethod
+      lines: PendingOfflineSaleLine[]
+      note: string | null
+      soldByName: string
+      totalPaise: number
+      totalItems: number
+      createdAt: string
+      syncError: string | null
+    }
+  | {
+      id: string
+      type: 'restock'
+      storeId: string
+      itemId: string
+      itemName: string
+      delta: number
+      reason: 'Restock' | 'ManualAdjust'
+      actorName: string
+      createdAt: string
+      syncError: string | null
+    }
+
+export interface CartEntry {
+  item: CatalogItem
+  quantity: number
+}
