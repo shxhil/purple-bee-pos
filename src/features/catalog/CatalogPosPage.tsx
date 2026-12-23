@@ -53,14 +53,14 @@ export function CatalogPosPage() {
 
   const storeId = activeStore?.id ?? ''
   const currency = activeStore?.currencySymbol ?? '₹'
+  const isAdmin = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
   const canEditCategories =
-    activeStore?.role === 'Owner' ||
-    activeStore?.role === 'Manager' ||
+    isAdmin ||
     Boolean(activeStore?.allowKeeperCatalogEdit)
 
   const { data: items = [], isLoading } = useQuery({
-    queryKey: ['items', storeId],
-    queryFn: () => fetchStoreItems(storeId),
+    queryKey: ['items', storeId, false, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreItems(storeId, false, isAdmin),
     enabled: Boolean(storeId)
   })
 

@@ -45,7 +45,7 @@ interface RawStoreMemberRow {
   } | null
 }
 
-function mapItem(row: Record<string, unknown>): CatalogItem {
+function mapItem(row: Record<string, unknown>, includeCost = true): CatalogItem {
   const imagePath = (row.image_path as string | null) ?? null
   return {
     id: String(row.id),
@@ -53,6 +53,10 @@ function mapItem(row: Record<string, unknown>): CatalogItem {
     name: String(row.name),
     category: String(row.category ?? 'General'),
     pricePaise: Number(row.price_paise ?? 0),
+    costPaise:
+      includeCost && row.cost_paise !== null && row.cost_paise !== undefined
+        ? Number(row.cost_paise)
+        : null,
     quantity: Number(row.quantity ?? 0),
     lowStockThreshold: Number(row.low_stock_threshold ?? 5),
     imagePath,
@@ -311,18 +315,29 @@ export async function deleteStoreCategory(input: {
   if (error) throw error
 }
 
-export async function fetchStoreItems(storeId: string, includeArchived = false): Promise<CatalogItem[]> {
+export async function fetchStoreItems(
+  storeId: string,
+  includeArchived = false,
+  includeCost = false
+): Promise<CatalogItem[]> {
   const queue = readOfflineQueue(storeId)
+  const sanitizeCached = (cached: CatalogItem[]) =>
+    includeCost ? cached : cached.map((item) => ({ ...item, costPaise: null }))
+
   try {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      const cached = readStoreCache(storeId).items
+      const cached = sanitizeCached(readStoreCache(storeId).items)
       const filtered = includeArchived ? cached : cached.filter((i) => i.isActive)
       return applyPendingQueueToItems(filtered, queue)
     }
 
+    const selectColumns = includeCost
+      ? 'id, store_id, name, category, price_paise, cost_paise, quantity, low_stock_threshold, image_path, image_size_bytes, notes, is_active, created_at, updated_at'
+      : 'id, store_id, name, category, price_paise, quantity, low_stock_threshold, image_path, image_size_bytes, notes, is_active, created_at, updated_at'
+
     let query = supabase
       .from('items')
-      .select('*')
+      .select(selectColumns)
       .eq('store_id', storeId)
       .order('name', { ascending: true })
 
@@ -332,7 +347,9 @@ export async function fetchStoreItems(storeId: string, includeArchived = false):
 
     const { data, error } = await query
     if (error) throw error
-    const mapped = (data ?? []).map((row) => mapItem(row as Record<string, unknown>))
+    const mapped = (data ?? []).map((row) =>
+      mapItem(row as unknown as Record<string, unknown>, includeCost)
+    )
     if (!includeArchived) {
       updateStoreCache(storeId, { items: mapped })
       void cacheCatalogImages(mapped.map((i) => i.imageUrl))
@@ -343,7 +360,7 @@ export async function fetchStoreItems(storeId: string, includeArchived = false):
     return applyPendingQueueToItems(mapped, queue)
   } catch (err) {
     if (isLikelyNetworkError(err)) {
-      const cached = readStoreCache(storeId).items
+      const cached = sanitizeCached(readStoreCache(storeId).items)
       const filtered = includeArchived ? cached : cached.filter((i) => i.isActive)
       return applyPendingQueueToItems(filtered, queue)
     }
@@ -388,6 +405,8 @@ export async function createCatalogItem(input: {
   name: string
   category: string
   pricePaise: number
+  costPaise?: number | null
+  canEditCost?: boolean
   quantity: number
   lowStockThreshold: number
   notes?: string
@@ -399,21 +418,26 @@ export async function createCatalogItem(input: {
   }
 
   const normalizedCategory = normalizeCategoryName(input.category)
+  const insertPayload: Record<string, unknown> = {
+    store_id: input.storeId,
+    created_by_user_id: input.userId,
+    name: input.name.trim(),
+    category: normalizedCategory,
+    price_paise: input.pricePaise,
+    quantity: input.quantity,
+    low_stock_threshold: input.lowStockThreshold,
+    image_path: uploaded?.path ?? null,
+    image_size_bytes: uploaded?.sizeBytes ?? 0,
+    notes: input.notes?.trim() || null,
+    is_active: true
+  }
+  if (input.canEditCost) {
+    insertPayload.cost_paise = input.costPaise ?? null
+  }
+
   const { data, error } = await supabase
     .from('items')
-    .insert({
-      store_id: input.storeId,
-      created_by_user_id: input.userId,
-      name: input.name.trim(),
-      category: normalizedCategory,
-      price_paise: input.pricePaise,
-      quantity: input.quantity,
-      low_stock_threshold: input.lowStockThreshold,
-      image_path: uploaded?.path ?? null,
-      image_size_bytes: uploaded?.sizeBytes ?? 0,
-      notes: input.notes?.trim() || null,
-      is_active: true
-    })
+    .insert(insertPayload)
     .select('*')
     .single()
 
@@ -425,7 +449,7 @@ export async function createCatalogItem(input: {
   }
 
   await ensureStoreCategory(input.storeId, normalizedCategory).catch(() => null)
-  return mapItem(data as Record<string, unknown>)
+  return mapItem(data as Record<string, unknown>, Boolean(input.canEditCost))
 }
 
 export async function updateCatalogItem(input: {
@@ -433,6 +457,8 @@ export async function updateCatalogItem(input: {
   name: string
   category: string
   pricePaise: number
+  costPaise?: number | null
+  canEditCost?: boolean
   quantity: number
   lowStockThreshold: number
   notes?: string
@@ -451,20 +477,25 @@ export async function updateCatalogItem(input: {
   }
 
   const normalizedCategory = normalizeCategoryName(input.category)
+  const updatePayload: Record<string, unknown> = {
+    name: input.name.trim(),
+    category: normalizedCategory,
+    price_paise: input.pricePaise,
+    quantity: input.quantity,
+    low_stock_threshold: input.lowStockThreshold,
+    image_path: nextPath,
+    image_size_bytes: nextSizeBytes,
+    notes: input.notes?.trim() || null,
+    is_active: input.isActive ?? input.item.isActive,
+    updated_at: new Date().toISOString()
+  }
+  if (input.canEditCost) {
+    updatePayload.cost_paise = input.costPaise ?? null
+  }
+
   const { data, error } = await supabase
     .from('items')
-    .update({
-      name: input.name.trim(),
-      category: normalizedCategory,
-      price_paise: input.pricePaise,
-      quantity: input.quantity,
-      low_stock_threshold: input.lowStockThreshold,
-      image_path: nextPath,
-      image_size_bytes: nextSizeBytes,
-      notes: input.notes?.trim() || null,
-      is_active: input.isActive ?? input.item.isActive,
-      updated_at: new Date().toISOString()
-    })
+    .update(updatePayload)
     .eq('id', input.item.id)
     .select('*')
     .single()
@@ -477,7 +508,7 @@ export async function updateCatalogItem(input: {
     await safeRemoveStorageObject(previousPath)
   }
 
-  return mapItem(data as Record<string, unknown>)
+  return mapItem(data as Record<string, unknown>, Boolean(input.canEditCost))
 }
 
 export async function deleteCatalogItem(item: CatalogItem): Promise<void> {
@@ -589,9 +620,12 @@ export async function recordSale(input: {
       itemId: string
       itemName: string
       unitPricePaise: number
+      unitCostPaise: number | null
       quantity: number
     }[] = []
     let totalPaise = 0
+    let totalCostPaise = 0
+    let hasCostData = false
     let totalItems = 0
 
     for (const line of input.lines) {
@@ -609,9 +643,14 @@ export async function recordSale(input: {
         itemId: item.id,
         itemName: item.name,
         unitPricePaise: item.pricePaise,
+        unitCostPaise: item.costPaise ?? null,
         quantity: line.quantity
       })
       totalPaise += item.pricePaise * line.quantity
+      if (item.costPaise !== null && item.costPaise !== undefined) {
+        hasCostData = true
+        totalCostPaise += item.costPaise * line.quantity
+      }
       totalItems += line.quantity
     }
 
@@ -627,6 +666,7 @@ export async function recordSale(input: {
       note: input.note?.trim() || null,
       soldByName: actorName,
       totalPaise,
+      totalCostPaise: hasCostData ? totalCostPaise : null,
       totalItems,
       createdAt: new Date().toISOString(),
       syncError: null
@@ -674,32 +714,56 @@ export async function voidSale(saleId: string): Promise<void> {
   if (error) throw error
 }
 
-export async function fetchStoreSales(storeId: string, limit = 150): Promise<SaleRecord[]> {
-  const pendingSales = buildPendingSaleRecords(readOfflineQueue(storeId))
+export async function fetchStoreSales(
+  storeId: string,
+  limit = 150,
+  includeCost = false
+): Promise<SaleRecord[]> {
+  const pendingSales = buildPendingSaleRecords(readOfflineQueue(storeId), includeCost)
+  const sanitizeCachedSales = (cached: SaleRecord[]) =>
+    includeCost
+      ? cached
+      : cached.map((sale) => ({
+          ...sale,
+          totalCostPaise: null,
+          items: sale.items.map((line) => ({
+            ...line,
+            unitCostPaise: null,
+            lineCostPaise: null
+          }))
+        }))
+
   try {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return [...pendingSales, ...readStoreCache(storeId).sales]
+      return [...pendingSales, ...sanitizeCachedSales(readStoreCache(storeId).sales)]
     }
+
+    const salesSelect = includeCost
+      ? 'id, store_id, sold_by_name, payment_method, total_paise, total_cost_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, unit_cost_paise, quantity, line_total_paise, line_cost_paise)'
+      : 'id, store_id, sold_by_name, payment_method, total_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise)'
 
     const { data, error } = await supabase
       .from('sales')
-      .select(
-        'id, store_id, sold_by_name, payment_method, total_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise)'
-      )
+      .select(salesSelect)
       .eq('store_id', storeId)
       .order('created_at', { ascending: false })
       .limit(limit)
 
     if (error) throw error
 
-    const serverSales = (data ?? []).map((row) => {
-      const rawItems = Array.isArray(row.sale_items) ? row.sale_items : []
+    const serverSales: SaleRecord[] = (data ?? []).map((rawRow) => {
+      const row = rawRow as unknown as Record<string, unknown>
+      const rawItems = Array.isArray(row.sale_items) ? (row.sale_items as Record<string, unknown>[]) : []
       return {
         id: String(row.id),
         storeId: String(row.store_id),
         soldByName: String(row.sold_by_name ?? 'Stall Keeper'),
         paymentMethod: row.payment_method as PaymentMethod,
         totalPaise: Number(row.total_paise ?? 0),
+        totalCostPaise:
+          includeCost && row.total_cost_paise !== null && row.total_cost_paise !== undefined
+            ? Number(row.total_cost_paise)
+            : null,
         totalItems: Number(row.total_items ?? 0),
         note: (row.note as string | null) ?? null,
         status: row.status as 'Completed' | 'Voided',
@@ -711,8 +775,16 @@ export async function fetchStoreSales(storeId: string, limit = 150): Promise<Sal
           itemId: (si.item_id as string | null) ?? null,
           itemNameSnapshot: String(si.item_name_snapshot),
           unitPricePaise: Number(si.unit_price_paise ?? 0),
+          unitCostPaise:
+            includeCost && si.unit_cost_paise !== null && si.unit_cost_paise !== undefined
+              ? Number(si.unit_cost_paise)
+              : null,
           quantity: Number(si.quantity ?? 0),
-          lineTotalPaise: Number(si.line_total_paise ?? 0)
+          lineTotalPaise: Number(si.line_total_paise ?? 0),
+          lineCostPaise:
+            includeCost && si.line_cost_paise !== null && si.line_cost_paise !== undefined
+              ? Number(si.line_cost_paise)
+              : null
         }))
       }
     })
@@ -720,7 +792,7 @@ export async function fetchStoreSales(storeId: string, limit = 150): Promise<Sal
     return [...pendingSales, ...serverSales]
   } catch (err) {
     if (isLikelyNetworkError(err)) {
-      return [...pendingSales, ...readStoreCache(storeId).sales]
+      return [...pendingSales, ...sanitizeCachedSales(readStoreCache(storeId).sales)]
     }
     throw err
   }

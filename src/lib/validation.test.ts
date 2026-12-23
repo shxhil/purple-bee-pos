@@ -4,12 +4,14 @@ import {
   clampCartQuantity,
   computeCartSummary,
   computeSalesBreakdown,
+  computeUnitMargin,
   formatMoney,
   getStockStatus,
   isValidPaymentMethod,
   mergeDisplayCategories,
   normalizeCategoryName,
   normalizeJoinCode,
+  parseOptionalCostToPaise,
   parsePriceToPaise,
   validateImageFileHeader
 } from './validation'
@@ -21,6 +23,7 @@ const sampleItem: CatalogItem = {
   name: 'Butterfly Hair Claw',
   category: 'Hair Clips',
   pricePaise: 14900,
+  costPaise: 7000,
   quantity: 6,
   lowStockThreshold: 3,
   imagePath: null,
@@ -39,6 +42,16 @@ describe('price & money helpers', () => {
     expect(parsePriceToPaise('0')).toBe(0)
     expect(Number.isNaN(parsePriceToPaise(''))).toBe(true)
     expect(Number.isNaN(parsePriceToPaise(-5))).toBe(true)
+  })
+
+  it('parses optional product cost and computes unit margin', () => {
+    expect(parseOptionalCostToPaise('')).toBeNull()
+    expect(parseOptionalCostToPaise('   ')).toBeNull()
+    expect(parseOptionalCostToPaise('60')).toBe(6000)
+    expect(parseOptionalCostToPaise('0')).toBe(0)
+    expect(Number.isNaN(parseOptionalCostToPaise(-10) ?? NaN)).toBe(true)
+    expect(computeUnitMargin(12000, null)).toBeNull()
+    expect(computeUnitMargin(12000, 6000)).toEqual({ profitPaise: 6000, marginPercent: 50 })
   })
 
   it('formats money neatly in INR', () => {
@@ -105,6 +118,7 @@ describe('sales breakdown & CSV export', () => {
       soldByName: 'Mariyam',
       paymentMethod: 'Cash',
       totalPaise: 15000,
+      totalCostPaise: 8000,
       totalItems: 2,
       note: 'Stall front',
       status: 'Completed',
@@ -117,8 +131,10 @@ describe('sales breakdown & CSV export', () => {
           itemId: 'item-1',
           itemNameSnapshot: 'Butterfly Clip',
           unitPricePaise: 7500,
+          unitCostPaise: 4000,
           quantity: 2,
-          lineTotalPaise: 15000
+          lineTotalPaise: 15000,
+          lineCostPaise: 8000
         }
       ]
     },
@@ -128,6 +144,7 @@ describe('sales breakdown & CSV export', () => {
       soldByName: 'Ayesha',
       paymentMethod: 'UPI',
       totalPaise: 25000,
+      totalCostPaise: 12000,
       totalItems: 1,
       note: null,
       status: 'Completed',
@@ -141,6 +158,7 @@ describe('sales breakdown & CSV export', () => {
       soldByName: 'Ayesha',
       paymentMethod: 'Cash',
       totalPaise: 9900,
+      totalCostPaise: 5000,
       totalItems: 1,
       note: 'Mistake',
       status: 'Voided',
@@ -150,22 +168,33 @@ describe('sales breakdown & CSV export', () => {
     }
   ]
 
-  it('excludes voided sales from cash and UPI revenue totals', () => {
+  it('excludes voided sales and computes revenue, cost, and profit totals', () => {
     expect(computeSalesBreakdown(sales)).toEqual({
       completedCount: 2,
       voidedCount: 1,
       totalRevenuePaise: 40000,
+      totalCostPaise: 20000,
+      totalProfitPaise: 20000,
+      profitMarginPercent: 50,
+      uncostedUnitsSold: 0,
       cashRevenuePaise: 15000,
       upiRevenuePaise: 25000,
       totalUnitsSold: 3
     })
   })
 
-  it('exports valid CSV rows with line item summary', () => {
-    const csv = buildSalesCsv(sales, '₹')
-    expect(csv).toContain('Payment Method')
-    expect(csv).toContain('Butterfly Clip x2 (₹150)')
-    expect(csv).toContain('UPI')
+  it('exports valid CSV rows with line item summary and optional cost/profit columns', () => {
+    const keeperCsv = buildSalesCsv(sales, '₹', false)
+    expect(keeperCsv).toContain('Payment Method')
+    expect(keeperCsv).not.toContain('Profit (₹)')
+    expect(keeperCsv).toContain('Butterfly Clip x2 (₹150)')
+    expect(keeperCsv).toContain('UPI')
+
+    const adminCsv = buildSalesCsv(sales, '₹', true)
+    expect(adminCsv).toContain('Cost (₹)')
+    expect(adminCsv).toContain('Profit (₹)')
+    expect(adminCsv).toContain('80.00')
+    expect(adminCsv).toContain('70.00')
   })
 })
 

@@ -6,12 +6,14 @@ import {
   Download,
   ReceiptIndianRupee,
   RotateCcw,
-  Smartphone
+  Smartphone,
+  TrendingUp,
+  Wallet
 } from 'lucide-react'
 import { useAuth } from '../../app/AuthContext'
 import { fetchStockMovements, fetchStoreSales, voidSale } from '../../lib/posService'
 import { supabase } from '../../lib/supabase'
-import { buildSalesCsv, computeSalesBreakdown, formatMoney } from '../../lib/validation'
+import { buildSalesCsv, computeSalesBreakdown, formatMoney, getSaleCostPaise } from '../../lib/validation'
 import type { PaymentMethod, SaleRecord } from '../../types/api'
 import {
   Badge,
@@ -28,7 +30,8 @@ export function SalesPage() {
 
   const storeId = activeStore?.id ?? ''
   const currency = activeStore?.currencySymbol ?? '₹'
-  const canVoid = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
+  const isAdmin = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
+  const canVoid = isAdmin
 
   const [tab, setTab] = useState<'sales' | 'movements'>('sales')
   const [dateRange, setDateRange] = useState<'today' | '7d' | 'all'>('today')
@@ -36,8 +39,8 @@ export function SalesPage() {
   const [voidTarget, setVoidTarget] = useState<SaleRecord | null>(null)
 
   const { data: sales = [], isLoading } = useQuery({
-    queryKey: ['sales', storeId],
-    queryFn: () => fetchStoreSales(storeId, 200),
+    queryKey: ['sales', storeId, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreSales(storeId, 200, isAdmin),
     enabled: Boolean(storeId)
   })
 
@@ -95,7 +98,7 @@ export function SalesPage() {
   })
 
   const handleExportCsv = () => {
-    const csv = buildSalesCsv(visibleSales, currency)
+    const csv = buildSalesCsv(visibleSales, currency, isAdmin)
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -111,9 +114,13 @@ export function SalesPage() {
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-extrabold text-slate-900 sm:text-2xl">Sales &amp; Closing Summary</h1>
+          <h1 className="text-xl font-extrabold text-slate-900 sm:text-2xl">
+            {isAdmin ? 'Sales, Cost & Profit' : 'Sales & Closing Summary'}
+          </h1>
           <p className="text-xs text-slate-500 sm:text-sm">
-            Cash vs UPI breakdown and item-level sale history for{' '}
+            {isAdmin
+              ? 'Separate tracking of total sales, product cost, net profit, and Cash/UPI split for '
+              : 'Cash vs UPI breakdown and item-level sale history for '}
             <strong className="text-slate-700">{activeStore?.name}</strong>.
           </p>
         </div>
@@ -166,43 +173,137 @@ export function SalesPage() {
         </div>
       </div>
 
-      {/* Revenue KPIs */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Card className="bg-gradient-to-br from-plum-800 to-plum-950 p-4 text-white">
-          <div className="text-xs font-semibold text-plum-200">Total Revenue</div>
-          <div className="mt-1 text-2xl font-extrabold">
-            {formatMoney(breakdown.totalRevenuePaise, currency)}
+      {/* Revenue, Cost & Profit KPIs */}
+      {isAdmin ? (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Card className="bg-gradient-to-br from-plum-800 to-plum-950 p-4 text-white">
+              <div className="text-xs font-semibold text-plum-200">Total Sales</div>
+              <div className="mt-1 text-2xl font-extrabold">
+                {formatMoney(breakdown.totalRevenuePaise, currency)}
+              </div>
+              <div className="mt-1 text-[11px] text-plum-200">
+                {breakdown.completedCount} completed sale{breakdown.completedCount === 1 ? '' : 's'}
+                {breakdown.voidedCount > 0 ? ` · ${breakdown.voidedCount} voided` : ''}
+              </div>
+            </Card>
+
+            <Card className="border-amber-200/80 bg-amber-50/40 p-4">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+                <Wallet className="h-4 w-4 text-amber-700" />
+                Total Cost
+              </div>
+              <div className="mt-1 text-2xl font-extrabold text-slate-900">
+                {formatMoney(breakdown.totalCostPaise, currency)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                {breakdown.uncostedUnitsSold > 0
+                  ? `${breakdown.uncostedUnitsSold} sold unit(s) missing cost`
+                  : 'Total cost of goods sold'}
+              </div>
+            </Card>
+
+            <Card
+              className={`p-4 ${
+                breakdown.totalProfitPaise >= 0
+                  ? 'border-emerald-200 bg-emerald-50/60'
+                  : 'border-rose-200 bg-rose-50/60'
+              }`}
+            >
+              <div
+                className={`flex items-center gap-1.5 text-xs font-semibold ${
+                  breakdown.totalProfitPaise >= 0 ? 'text-emerald-900' : 'text-rose-900'
+                }`}
+              >
+                <TrendingUp className="h-4 w-4" />
+                Net Profit
+              </div>
+              <div
+                className={`mt-1 text-2xl font-extrabold ${
+                  breakdown.totalProfitPaise >= 0 ? 'text-emerald-800' : 'text-rose-700'
+                }`}
+              >
+                {formatMoney(breakdown.totalProfitPaise, currency)}
+              </div>
+              <div className="mt-1 text-[11px] font-medium text-slate-600">
+                {breakdown.totalRevenuePaise > 0
+                  ? `${breakdown.profitMarginPercent.toFixed(1)}% margin on sales`
+                  : 'No completed sales in range'}
+              </div>
+            </Card>
           </div>
-          <div className="mt-1 text-[11px] text-plum-200">
-            {breakdown.completedCount} sale{breakdown.completedCount === 1 ? '' : 's'}
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <Card className="p-3 sm:p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
+                <Banknote className="h-3.5 w-3.5 text-emerald-600 sm:h-4 sm:w-4" />
+                Cash Total
+              </div>
+              <div className="mt-1 text-base font-extrabold text-slate-900 sm:text-lg">
+                {formatMoney(breakdown.cashRevenuePaise, currency)}
+              </div>
+            </Card>
+            <Card className="p-3 sm:p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
+                <Smartphone className="h-3.5 w-3.5 text-plum-600 sm:h-4 sm:w-4" />
+                UPI Total
+              </div>
+              <div className="mt-1 text-base font-extrabold text-slate-900 sm:text-lg">
+                {formatMoney(breakdown.upiRevenuePaise, currency)}
+              </div>
+            </Card>
+            <Card className="p-3 sm:p-3.5">
+              <div className="text-[11px] font-semibold text-slate-500 sm:text-xs">Items Sold</div>
+              <div className="mt-1 text-base font-extrabold text-slate-900 sm:text-lg">
+                {breakdown.totalUnitsSold}
+              </div>
+            </Card>
           </div>
-        </Card>
-        <Card className="p-4">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-            <Banknote className="h-4 w-4 text-emerald-600" />
-            Cash Total
-          </div>
-          <div className="mt-1 text-xl font-extrabold text-slate-900">
-            {formatMoney(breakdown.cashRevenuePaise, currency)}
-          </div>
-        </Card>
-        <Card className="p-4">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-            <Smartphone className="h-4 w-4 text-plum-600" />
-            UPI Total
-          </div>
-          <div className="mt-1 text-xl font-extrabold text-slate-900">
-            {formatMoney(breakdown.upiRevenuePaise, currency)}
-          </div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-xs font-semibold text-slate-500">Items Sold</div>
-          <div className="mt-1 text-xl font-extrabold text-slate-900">{breakdown.totalUnitsSold}</div>
-          {breakdown.voidedCount > 0 && (
-            <div className="mt-1 text-[11px] text-rose-600">{breakdown.voidedCount} voided</div>
+
+          {breakdown.uncostedUnitsSold > 0 && breakdown.completedCount > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+              <strong>Heads up:</strong> {breakdown.uncostedUnitsSold} sold item(s) in this period have no product cost recorded (counted as {formatMoney(0, currency)} cost). Add Product Cost in <strong>Items &amp; Stock</strong> to track profit on future sales.
+            </div>
           )}
-        </Card>
-      </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Card className="bg-gradient-to-br from-plum-800 to-plum-950 p-4 text-white">
+            <div className="text-xs font-semibold text-plum-200">Total Revenue</div>
+            <div className="mt-1 text-2xl font-extrabold">
+              {formatMoney(breakdown.totalRevenuePaise, currency)}
+            </div>
+            <div className="mt-1 text-[11px] text-plum-200">
+              {breakdown.completedCount} sale{breakdown.completedCount === 1 ? '' : 's'}
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+              <Banknote className="h-4 w-4 text-emerald-600" />
+              Cash Total
+            </div>
+            <div className="mt-1 text-xl font-extrabold text-slate-900">
+              {formatMoney(breakdown.cashRevenuePaise, currency)}
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+              <Smartphone className="h-4 w-4 text-plum-600" />
+              UPI Total
+            </div>
+            <div className="mt-1 text-xl font-extrabold text-slate-900">
+              {formatMoney(breakdown.upiRevenuePaise, currency)}
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs font-semibold text-slate-500">Items Sold</div>
+            <div className="mt-1 text-xl font-extrabold text-slate-900">{breakdown.totalUnitsSold}</div>
+            {breakdown.voidedCount > 0 && (
+              <div className="mt-1 text-[11px] text-rose-600">{breakdown.voidedCount} voided</div>
+            )}
+          </Card>
+        </div>
+      )}
 
       {/* Tabs: Sales Receipts vs Stock Log */}
       <div className="flex gap-2 border-b border-plum-100 pb-2">
@@ -239,7 +340,11 @@ export function SalesPage() {
           />
         ) : (
           <div className="space-y-3">
-            {visibleSales.map((sale) => (
+            {visibleSales.map((sale) => {
+              const saleCost = isAdmin ? getSaleCostPaise(sale) : null
+              const saleProfitPaise =
+                saleCost && saleCost.hasAnyCost ? sale.totalPaise - saleCost.costPaise : null
+              return (
               <Card
                 key={sale.id}
                 className={`p-4 ${sale.status === 'Voided' ? 'border-rose-200 bg-rose-50/40 opacity-75' : ''}`}
@@ -253,6 +358,12 @@ export function SalesPage() {
                       <Badge tone={sale.paymentMethod === 'UPI' ? 'plum' : 'green'}>
                         {sale.paymentMethod}
                       </Badge>
+                      {isAdmin && sale.status === 'Completed' && saleCost?.hasAnyCost && saleProfitPaise !== null && (
+                        <Badge tone={saleProfitPaise >= 0 ? 'green' : 'red'}>
+                          Cost {formatMoney(saleCost.costPaise, currency)} · Profit{' '}
+                          {formatMoney(saleProfitPaise, currency)}
+                        </Badge>
+                      )}
                       {sale.isPendingSync && <Badge tone="amber">Pending Sync</Badge>}
                       {sale.status === 'Voided' && <Badge tone="red">Voided · Stock Restored</Badge>}
                     </div>
@@ -298,7 +409,8 @@ export function SalesPage() {
                   <p className="mt-2 text-xs italic text-slate-500">Note: {sale.note}</p>
                 )}
               </Card>
-            ))}
+              )
+            })}
           </div>
         )
       ) : loadingMovements ? (

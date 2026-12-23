@@ -179,7 +179,10 @@ export function applyPendingQueueToItems(
   })
 }
 
-export function buildPendingSaleRecords(queue: PendingOfflineAction[]): SaleRecord[] {
+export function buildPendingSaleRecords(
+  queue: PendingOfflineAction[],
+  includeCost = true
+): SaleRecord[] {
   return queue
     .filter((a): a is Extract<PendingOfflineAction, { type: 'sale' }> => a.type === 'sale')
     .slice()
@@ -190,6 +193,7 @@ export function buildPendingSaleRecords(queue: PendingOfflineAction[]): SaleReco
       soldByName: action.soldByName,
       paymentMethod: action.paymentMethod,
       totalPaise: action.totalPaise,
+      totalCostPaise: includeCost ? (action.totalCostPaise ?? null) : null,
       totalItems: action.totalItems,
       note: action.note,
       status: 'Completed',
@@ -203,8 +207,13 @@ export function buildPendingSaleRecords(queue: PendingOfflineAction[]): SaleReco
         itemId: line.itemId,
         itemNameSnapshot: line.itemName,
         unitPricePaise: line.unitPricePaise,
+        unitCostPaise: includeCost ? (line.unitCostPaise ?? null) : null,
         quantity: line.quantity,
-        lineTotalPaise: line.unitPricePaise * line.quantity
+        lineTotalPaise: line.unitPricePaise * line.quantity,
+        lineCostPaise:
+          includeCost && line.unitCostPaise !== null && line.unitCostPaise !== undefined
+            ? line.unitCostPaise * line.quantity
+            : null
       }))
     }))
 }

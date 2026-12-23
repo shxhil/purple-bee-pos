@@ -48,6 +48,25 @@ export function parsePriceToPaise(raw: string | number): number {
   return Math.round(value * 100)
 }
 
+export function parseOptionalCostToPaise(raw: string | number): number | null {
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return null
+  }
+  return parsePriceToPaise(raw)
+}
+
+export function computeUnitMargin(
+  pricePaise: number,
+  costPaise: number | null | undefined
+): { profitPaise: number; marginPercent: number } | null {
+  if (costPaise === null || costPaise === undefined || !Number.isFinite(costPaise)) {
+    return null
+  }
+  const profitPaise = pricePaise - costPaise
+  const marginPercent = pricePaise > 0 ? (profitPaise / pricePaise) * 100 : 0
+  return { profitPaise, marginPercent }
+}
+
 export function formatMoney(paise: number, currencySymbol = '₹'): string {
   const rupees = paise / 100
   const hasDecimals = paise % 100 !== 0
@@ -130,12 +149,41 @@ export function computeCartSummary(entries: CartEntry[]): {
   return { totalPaise, totalItems, hasInvalidQty }
 }
 
+export function getSaleCostPaise(
+  sale: Pick<SaleRecord, 'totalCostPaise' | 'totalItems' | 'items'>
+): { costPaise: number; hasAnyCost: boolean; uncostedUnits: number } {
+  if (sale.items && sale.items.length > 0) {
+    let costPaise = 0
+    let hasAnyCost = false
+    let uncostedUnits = 0
+    for (const line of sale.items) {
+      if (line.lineCostPaise !== null && line.lineCostPaise !== undefined) {
+        costPaise += line.lineCostPaise
+        hasAnyCost = true
+      } else {
+        uncostedUnits += line.quantity
+      }
+    }
+    return { costPaise, hasAnyCost, uncostedUnits }
+  }
+
+  if (sale.totalCostPaise !== null && sale.totalCostPaise !== undefined) {
+    return { costPaise: sale.totalCostPaise, hasAnyCost: true, uncostedUnits: 0 }
+  }
+
+  return { costPaise: 0, hasAnyCost: false, uncostedUnits: sale.totalItems }
+}
+
 export function computeSalesBreakdown(
-  sales: Pick<SaleRecord, 'status' | 'paymentMethod' | 'totalPaise' | 'totalItems'>[]
+  sales: Pick<SaleRecord, 'status' | 'paymentMethod' | 'totalPaise' | 'totalCostPaise' | 'totalItems' | 'items'>[]
 ): {
   completedCount: number
   voidedCount: number
   totalRevenuePaise: number
+  totalCostPaise: number
+  totalProfitPaise: number
+  profitMarginPercent: number
+  uncostedUnitsSold: number
   cashRevenuePaise: number
   upiRevenuePaise: number
   totalUnitsSold: number
@@ -143,6 +191,8 @@ export function computeSalesBreakdown(
   let completedCount = 0
   let voidedCount = 0
   let totalRevenuePaise = 0
+  let totalCostPaise = 0
+  let uncostedUnitsSold = 0
   let cashRevenuePaise = 0
   let upiRevenuePaise = 0
   let totalUnitsSold = 0
@@ -155,21 +205,35 @@ export function computeSalesBreakdown(
     completedCount += 1
     totalRevenuePaise += sale.totalPaise
     totalUnitsSold += sale.totalItems
+    const costInfo = getSaleCostPaise(sale)
+    totalCostPaise += costInfo.costPaise
+    uncostedUnitsSold += costInfo.uncostedUnits
     if (sale.paymentMethod === 'Cash') cashRevenuePaise += sale.totalPaise
     if (sale.paymentMethod === 'UPI') upiRevenuePaise += sale.totalPaise
   }
+
+  const totalProfitPaise = totalRevenuePaise - totalCostPaise
+  const profitMarginPercent = totalRevenuePaise > 0 ? (totalProfitPaise / totalRevenuePaise) * 100 : 0
 
   return {
     completedCount,
     voidedCount,
     totalRevenuePaise,
+    totalCostPaise,
+    totalProfitPaise,
+    profitMarginPercent,
+    uncostedUnitsSold,
     cashRevenuePaise,
     upiRevenuePaise,
     totalUnitsSold
   }
 }
 
-export function buildSalesCsv(sales: SaleRecord[], currencySymbol = '₹'): string {
+export function buildSalesCsv(
+  sales: SaleRecord[],
+  currencySymbol = '₹',
+  includeCostColumns = false
+): string {
   const escapeCsv = (val: string | number | null | undefined) => {
     const str = String(val ?? '')
     if (/[",\n\r]/.test(str)) {
@@ -178,34 +242,45 @@ export function buildSalesCsv(sales: SaleRecord[], currencySymbol = '₹'): stri
     return str
   }
 
-  const header = [
+  const headerFields = [
     'Sale ID',
     'Date Time',
     'Status',
     'Payment Method',
     'Sold By',
     'Items Count',
-    `Total (${currencySymbol})`,
-    'Line Items',
-    'Note'
-  ].join(',')
+    `Total (${currencySymbol})`
+  ]
+  if (includeCostColumns) {
+    headerFields.push(`Cost (${currencySymbol})`, `Profit (${currencySymbol})`)
+  }
+  headerFields.push('Line Items', 'Note')
+  const header = headerFields.join(',')
 
   const rows = sales.map((s) => {
     const lineSummary = s.items
       .map((i) => `${i.itemNameSnapshot} x${i.quantity} (${formatMoney(i.lineTotalPaise, currencySymbol)})`)
       .join(' | ')
 
-    return [
+    const cells = [
       escapeCsv(s.id),
       escapeCsv(new Date(s.createdAt).toLocaleString('en-IN')),
       escapeCsv(s.status),
       escapeCsv(s.paymentMethod),
       escapeCsv(s.soldByName),
       escapeCsv(s.totalItems),
-      escapeCsv((s.totalPaise / 100).toFixed(2)),
-      escapeCsv(lineSummary),
-      escapeCsv(s.note ?? '')
-    ].join(',')
+      escapeCsv((s.totalPaise / 100).toFixed(2))
+    ]
+    if (includeCostColumns) {
+      const costInfo = getSaleCostPaise(s)
+      cells.push(
+        escapeCsv(costInfo.hasAnyCost ? (costInfo.costPaise / 100).toFixed(2) : ''),
+        escapeCsv(costInfo.hasAnyCost ? ((s.totalPaise - costInfo.costPaise) / 100).toFixed(2) : '')
+      )
+    }
+    cells.push(escapeCsv(lineSummary), escapeCsv(s.note ?? ''))
+
+    return cells.join(',')
   })
 
   return [header, ...rows].join('\n')

@@ -40,6 +40,7 @@ export interface CatalogItem {
   name: string
   category: string
   pricePaise: number
+  costPaise: number | null
   quantity: number
   lowStockThreshold: number
   imagePath: string | null
@@ -57,8 +58,10 @@ export interface SaleItemLine {
   itemId: string | null
   itemNameSnapshot: string
   unitPricePaise: number
+  unitCostPaise?: number | null
   quantity: number
   lineTotalPaise: number
+  lineCostPaise?: number | null
 }
 
 export interface SaleRecord {
@@ -67,6 +70,7 @@ export interface SaleRecord {
   soldByName: string
   paymentMethod: PaymentMethod
   totalPaise: number
+  totalCostPaise?: number | null
   totalItems: number
   note: string | null
   status: SaleStatus
@@ -95,6 +99,7 @@ export interface PendingOfflineSaleLine {
   itemId: string
   itemName: string
   unitPricePaise: number
+  unitCostPaise?: number | null
   quantity: number
 }
 
@@ -108,6 +113,7 @@ export type PendingOfflineAction =
       note: string | null
       soldByName: string
       totalPaise: number
+      totalCostPaise?: number | null
       totalItems: number
       createdAt: string
       syncError: string | null

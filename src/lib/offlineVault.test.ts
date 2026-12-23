@@ -14,6 +14,7 @@ const baseItems: CatalogItem[] = [
     name: 'Pearl Butterfly Claw Clip',
     category: 'Hair Clips',
     pricePaise: 12000,
+    costPaise: 5500,
     quantity: 8,
     lowStockThreshold: 3,
     imagePath: null,
@@ -30,6 +31,7 @@ const baseItems: CatalogItem[] = [
     name: 'Honey Bee Keychain',
     category: 'Keychains',
     pricePaise: 15000,
+    costPaise: 6500,
     quantity: 5,
     lowStockThreshold: 2,
     imagePath: null,
@@ -49,11 +51,18 @@ const queue: PendingOfflineAction[] = [
     storeId: 'store-1',
     paymentMethod: 'Cash',
     lines: [
-      { itemId: 'item-1', itemName: 'Pearl Butterfly Claw Clip', unitPricePaise: 12000, quantity: 2 }
+      {
+        itemId: 'item-1',
+        itemName: 'Pearl Butterfly Claw Clip',
+        unitPricePaise: 12000,
+        unitCostPaise: 5500,
+        quantity: 2
+      }
     ],
     note: 'Offline morning sale',
     soldByName: 'Mariyam',
     totalPaise: 24000,
+    totalCostPaise: 11000,
     totalItems: 2,
     createdAt: '2026-12-18T11:00:00Z',
     syncError: null
@@ -79,12 +88,18 @@ describe('offlineVault helpers', () => {
     expect(adjusted.find((i) => i.id === 'item-2')?.quantity).toBe(10)
   })
 
-  it('builds pending sale records marked isPendingSync for sales report', () => {
-    const pendingSales = buildPendingSaleRecords(queue)
-    expect(pendingSales).toHaveLength(1)
-    expect(pendingSales[0].isPendingSync).toBe(true)
-    expect(pendingSales[0].totalPaise).toBe(24000)
-    expect(pendingSales[0].paymentMethod).toBe('Cash')
+  it('builds pending sale records marked isPendingSync with admin cost info and strips cost when hidden', () => {
+    const adminPendingSales = buildPendingSaleRecords(queue, true)
+    expect(adminPendingSales).toHaveLength(1)
+    expect(adminPendingSales[0].isPendingSync).toBe(true)
+    expect(adminPendingSales[0].totalPaise).toBe(24000)
+    expect(adminPendingSales[0].totalCostPaise).toBe(11000)
+    expect(adminPendingSales[0].items[0].lineCostPaise).toBe(11000)
+    expect(adminPendingSales[0].paymentMethod).toBe('Cash')
+
+    const keeperPendingSales = buildPendingSaleRecords(queue, false)
+    expect(keeperPendingSales[0].totalCostPaise).toBeNull()
+    expect(keeperPendingSales[0].items[0].lineCostPaise).toBeNull()
   })
 
   it('builds pending stock movements with accurate running balance', () => {

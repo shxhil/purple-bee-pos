@@ -25,10 +25,12 @@ import {
   updateCatalogItem
 } from '../../lib/posService'
 import {
+  computeUnitMargin,
   formatBytes,
   formatMoney,
   getStockStatus,
   mergeDisplayCategories,
+  parseOptionalCostToPaise,
   parsePriceToPaise
 } from '../../lib/validation'
 import type { CatalogItem } from '../../types/api'
@@ -47,6 +49,7 @@ interface ItemFormState {
   name: string
   category: string
   price: string
+  cost: string
   quantity: string
   lowStockThreshold: string
   notes: string
@@ -58,6 +61,7 @@ const EMPTY_FORM: ItemFormState = {
   name: '',
   category: '',
   price: '',
+  cost: '',
   quantity: '10',
   lowStockThreshold: '5',
   notes: '',
@@ -71,11 +75,9 @@ export function InventoryPage() {
 
   const storeId = activeStore?.id ?? ''
   const currency = activeStore?.currencySymbol ?? '₹'
-  const canEdit =
-    activeStore?.role === 'Owner' ||
-    activeStore?.role === 'Manager' ||
-    Boolean(activeStore?.allowKeeperCatalogEdit)
-  const canDelete = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
+  const isAdmin = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
+  const canEdit = isAdmin || Boolean(activeStore?.allowKeeperCatalogEdit)
+  const canDelete = isAdmin
 
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
@@ -100,8 +102,8 @@ export function InventoryPage() {
   const [copyStatus, setCopyStatus] = useState<string | null>(null)
 
   const { data: items = [], isLoading } = useQuery({
-    queryKey: ['items', storeId, showArchived],
-    queryFn: () => fetchStoreItems(storeId, showArchived),
+    queryKey: ['items', storeId, showArchived, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreItems(storeId, showArchived, isAdmin),
     enabled: Boolean(storeId)
   })
 
@@ -122,8 +124,8 @@ export function InventoryPage() {
   )
 
   const { data: sourceItems = [], isLoading: loadingSourceItems } = useQuery({
-    queryKey: ['items', sourceStoreId, false],
-    queryFn: () => fetchStoreItems(sourceStoreId, false),
+    queryKey: ['items', sourceStoreId, false, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreItems(sourceStoreId, false, isAdmin),
     enabled: Boolean(copyOpen && sourceStoreId)
   })
 
@@ -156,10 +158,16 @@ export function InventoryPage() {
     let lowCount = 0
     let outCount = 0
     let stockValuePaise = 0
+    let stockCostPaise = 0
+    let costedItemsCount = 0
 
     for (const item of active) {
       totalUnits += item.quantity
       stockValuePaise += item.pricePaise * item.quantity
+      if (item.costPaise !== null && item.costPaise !== undefined) {
+        costedItemsCount += 1
+        stockCostPaise += item.costPaise * item.quantity
+      }
       const st = getStockStatus(item)
       if (st === 'low') lowCount += 1
       if (st === 'out') outCount += 1
@@ -170,9 +178,21 @@ export function InventoryPage() {
       totalUnits,
       lowCount,
       outCount,
-      stockValuePaise
+      stockValuePaise,
+      stockCostPaise,
+      costedItemsCount
     }
   }, [items])
+
+  const liveFormMargin = useMemo(() => {
+    if (!isAdmin) return null
+    const pricePaise = parsePriceToPaise(form.price)
+    const costPaise = parseOptionalCostToPaise(form.cost)
+    if (Number.isNaN(pricePaise) || costPaise === null || Number.isNaN(costPaise)) {
+      return null
+    }
+    return computeUnitMargin(pricePaise, costPaise)
+  }, [isAdmin, form.price, form.cost])
 
   const openCreateModal = () => {
     setEditingItem(null)
@@ -190,6 +210,7 @@ export function InventoryPage() {
       name: item.name,
       category: item.category,
       price: (item.pricePaise / 100).toString(),
+      cost: item.costPaise !== null && item.costPaise !== undefined ? (item.costPaise / 100).toString() : '',
       quantity: item.quantity.toString(),
       lowStockThreshold: item.lowStockThreshold.toString(),
       notes: item.notes ?? '',
@@ -214,6 +235,10 @@ export function InventoryPage() {
       if (Number.isNaN(pricePaise)) {
         throw new Error('Please enter a valid non-negative price')
       }
+      const costPaise = isAdmin ? parseOptionalCostToPaise(form.cost) : undefined
+      if (isAdmin && costPaise !== null && Number.isNaN(costPaise)) {
+        throw new Error('Please enter a valid non-negative product cost')
+      }
       const quantity = Math.max(0, Math.floor(Number(form.quantity)))
       if (!Number.isFinite(quantity)) {
         throw new Error('Please enter a valid stock quantity')
@@ -229,6 +254,8 @@ export function InventoryPage() {
           name: form.name,
           category: form.category,
           pricePaise,
+          costPaise,
+          canEditCost: isAdmin,
           quantity,
           lowStockThreshold,
           notes: form.notes,
@@ -243,6 +270,8 @@ export function InventoryPage() {
         name: form.name,
         category: form.category,
         pricePaise,
+        costPaise,
+        canEditCost: isAdmin,
         quantity,
         lowStockThreshold,
         notes: form.notes,
@@ -419,6 +448,14 @@ export function InventoryPage() {
           <div className="mt-1 text-xl font-extrabold text-plum-900">
             {formatMoney(stats.stockValuePaise, currency)}
           </div>
+          {isAdmin && stats.costedItemsCount > 0 && (
+            <div className="mt-1 text-[11px] font-medium text-slate-500">
+              Cost: {formatMoney(stats.stockCostPaise, currency)} · Est. Profit:{' '}
+              <span className="font-bold text-emerald-700">
+                {formatMoney(stats.stockValuePaise - stats.stockCostPaise, currency)}
+              </span>
+            </div>
+          )}
         </Card>
       </div>
 
@@ -533,6 +570,17 @@ export function InventoryPage() {
                         </Badge>
                       )}
                       {st === 'ok' && <Badge tone="green">{item.quantity} in stock</Badge>}
+                      {isAdmin &&
+                        (item.costPaise !== null && item.costPaise !== undefined ? (
+                          <Badge tone={item.pricePaise - item.costPaise >= 0 ? 'plum' : 'red'}>
+                            Cost {formatMoney(item.costPaise, currency)} · Profit{' '}
+                            {formatMoney(item.pricePaise - item.costPaise, currency)}
+                          </Badge>
+                        ) : (
+                          <span className="text-[11px] font-medium text-slate-400">
+                            Cost not set
+                          </span>
+                        ))}
                       {item.imageSizeBytes > 0 && (
                         <span className="text-[11px] text-slate-400">
                           {formatBytes(item.imageSizeBytes)}
@@ -688,10 +736,10 @@ export function InventoryPage() {
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className={`grid gap-2.5 ${isAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Price ({currency}) *
+                Selling Price ({currency}) *
               </label>
               <input
                 type="number"
@@ -705,6 +753,23 @@ export function InventoryPage() {
                 className="w-full rounded-xl border border-plum-200 px-3 py-2 text-sm font-bold outline-none focus:border-plum-500"
               />
             </div>
+            {isAdmin && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Cost ({currency}) <span className="font-normal text-plum-600">· Admin</span>
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="0"
+                  value={form.cost}
+                  onChange={(e) => setForm((p) => ({ ...p, cost: e.target.value }))}
+                  placeholder="Optional"
+                  className="w-full rounded-xl border border-plum-200 px-3 py-2 text-sm font-bold outline-none focus:border-plum-500"
+                />
+              </div>
+            )}
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">Quantity *</label>
               <input
@@ -731,6 +796,20 @@ export function InventoryPage() {
               />
             </div>
           </div>
+
+          {liveFormMargin && (
+            <div
+              className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                liveFormMargin.profitPaise >= 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-rose-200 bg-rose-50 text-rose-800'
+              }`}
+            >
+              {liveFormMargin.profitPaise >= 0 ? 'Profit per unit: ' : 'Loss per unit: '}
+              <strong>{formatMoney(liveFormMargin.profitPaise, currency)}</strong> (
+              {liveFormMargin.marginPercent.toFixed(1)}% margin) · Visible to Owners/Managers only
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
