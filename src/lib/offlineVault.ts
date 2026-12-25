@@ -140,6 +140,53 @@ export function removeOfflineAction(storeId: string, actionId: string): PendingO
   return next
 }
 
+export function updatePendingOfflineSale(
+  storeId: string,
+  actionId: string,
+  patch: {
+    paymentMethod: 'Cash' | 'UPI'
+    discountPaise: number
+    note: string | null
+    lines?: {
+      itemId: string
+      itemName: string
+      unitPricePaise: number
+      unitCostPaise?: number | null
+      quantity: number
+    }[]
+  }
+): PendingOfflineAction[] {
+  const next = readOfflineQueue(storeId).map((item) => {
+    if (item.id !== actionId || item.type !== 'sale') return item
+    const nextLines = patch.lines ?? item.lines
+    const subtotalPaise = nextLines.reduce((acc, line) => acc + line.unitPricePaise * line.quantity, 0)
+    const discountPaise = Math.max(0, Math.min(patch.discountPaise, subtotalPaise))
+    const totalPaise = subtotalPaise - discountPaise
+    const totalItems = nextLines.reduce((acc, line) => acc + line.quantity, 0)
+    let hasCost = false
+    let totalCostPaise = 0
+    for (const line of nextLines) {
+      if (line.unitCostPaise !== null && line.unitCostPaise !== undefined) {
+        hasCost = true
+        totalCostPaise += line.unitCostPaise * line.quantity
+      }
+    }
+    return {
+      ...item,
+      paymentMethod: patch.paymentMethod,
+      lines: nextLines,
+      subtotalPaise,
+      discountPaise,
+      totalPaise,
+      totalCostPaise: hasCost ? totalCostPaise : null,
+      totalItems,
+      note: patch.note
+    }
+  })
+  writeOfflineQueue(storeId, next)
+  return next
+}
+
 export function setOfflineActionError(
   storeId: string,
   actionId: string,
@@ -192,6 +239,8 @@ export function buildPendingSaleRecords(
       storeId: action.storeId,
       soldByName: action.soldByName,
       paymentMethod: action.paymentMethod,
+      subtotalPaise: action.subtotalPaise ?? action.totalPaise + (action.discountPaise ?? 0),
+      discountPaise: action.discountPaise ?? 0,
       totalPaise: action.totalPaise,
       totalCostPaise: includeCost ? (action.totalCostPaise ?? null) : null,
       totalItems: action.totalItems,

@@ -5,7 +5,7 @@ import { useAuth } from '../../app/AuthContext'
 import { createOfflineStore, joinStoreWithCode } from '../../lib/posService'
 import { SUPABASE_ANON_KEY, SUPABASE_URL, isSupabaseConfigured, supabase } from '../../lib/supabase'
 import { normalizeJoinCode } from '../../lib/validation'
-import { Button, Card } from '../../components/ui/UiPrimitives'
+import { Button, Card, PasswordInput } from '../../components/ui/UiPrimitives'
 
 function ConfigWarningBanner() {
   if (isSupabaseConfigured) return null
@@ -31,15 +31,21 @@ function AuthShell({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-gradient-to-b from-plum-100/70 via-plum-50/40 to-honey-50/40 px-4 py-8">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-gradient-to-b from-honey-100/80 via-white to-plum-100/70 px-4 py-8">
       <div className="mb-6 flex flex-col items-center text-center">
-        <img src="/icon.svg" alt="Purple Bee" className="mb-3 h-14 w-14 rounded-2xl shadow-md" />
-        <h1 className="text-2xl font-extrabold tracking-tight text-plum-950">Purple Bee Stall POS</h1>
-        <p className="mt-1 text-xs font-semibold uppercase tracking-wider text-plum-700">
-          @purple.bee___ · Catalog &amp; Offline Store Sales
+        <div className="mb-3 overflow-hidden rounded-3xl border-2 border-plum-950 bg-black px-5 py-3 shadow-lg shadow-plum-950/15">
+          <img
+            src="/popspot-wordmark.png"
+            alt="POPSPOT"
+            className="h-24 w-auto object-contain sm:h-28"
+          />
+        </div>
+        <h1 className="text-2xl font-black tracking-tight text-plum-950">POPSPOT POS</h1>
+        <p className="mt-1 text-xs font-bold uppercase tracking-wider text-honey-700">
+          Catalog &amp; Offline Store Sales
         </p>
       </div>
-      <Card className="w-full max-w-md p-6 sm:p-7">
+      <Card className="w-full max-w-md border-2 border-plum-950/10 p-6 sm:p-7">
         <ConfigWarningBanner />
         <h2 className="text-xl font-bold text-slate-900">{title}</h2>
         <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
@@ -124,14 +130,12 @@ export function LoginPage() {
         </div>
         <div>
           <label className="mb-1.5 block text-xs font-semibold text-slate-700">Password</label>
-          <input
-            type="password"
+          <PasswordInput
             required
             autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
-            className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-plum-500 focus:ring-2 focus:ring-plum-200"
           />
         </div>
 
@@ -182,7 +186,7 @@ export function RegisterPage() {
       return
     }
     if (mode === 'create' && storeName.trim().length < 2) {
-      setError('Please enter an offline store name (e.g. Purple Bee - Market Stall).')
+      setError('Please enter an offline store name (e.g. POPSPOT - Market Stall).')
       return
     }
     if (mode === 'join' && normalizeJoinCode(joinCode).length < 4) {
@@ -291,7 +295,7 @@ export function RegisterPage() {
                 required
                 value={storeName}
                 onChange={(e) => setStoreName(e.target.value)}
-                placeholder="e.g. Purple Bee - MG Road Stall"
+                placeholder="e.g. POPSPOT - MG Road Stall"
                 className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200"
               />
             </div>
@@ -338,15 +342,13 @@ export function RegisterPage() {
         </div>
         <div>
           <label className="mb-1 block text-xs font-semibold text-slate-700">Password</label>
-          <input
-            type="password"
+          <PasswordInput
             required
             minLength={6}
             autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="At least 6 characters"
-            className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200"
           />
         </div>
 
@@ -442,7 +444,7 @@ export function StoreOnboardingPage() {
                 required
                 value={storeName}
                 onChange={(e) => setStoreName(e.target.value)}
-                placeholder="e.g. Purple Bee - Stall 1"
+                placeholder="e.g. POPSPOT - Stall 1"
                 className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-plum-500"
               />
             </div>

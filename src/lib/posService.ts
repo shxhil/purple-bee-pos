@@ -1,5 +1,7 @@
 import {
   STORAGE_BUCKET,
+  SUPABASE_ANON_KEY,
+  SUPABASE_URL,
   getPublicCatalogImageUrl,
   supabase
 } from './supabase'
@@ -16,6 +18,7 @@ import {
   readStoreCache,
   removeOfflineAction,
   setOfflineActionError,
+  updatePendingOfflineSale,
   updateStoreCache
 } from './offlineVault'
 import { normalizeCategoryName } from './validation'
@@ -217,6 +220,59 @@ export async function updateStoreMember(
     .eq('id', memberId)
 
   if (error) throw error
+}
+
+export async function updateMyPassword(newPassword: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('You must be online to change your password.')
+  }
+  if (newPassword.length < 6) {
+    throw new Error('Password must be at least 6 characters.')
+  }
+  const { error } = await supabase.auth.updateUser({ password: newPassword })
+  if (error) throw error
+}
+
+export async function updateMemberPassword(input: {
+  storeId: string
+  targetUserId: string
+  newPassword: string
+}): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('You must be online to update a team member password.')
+  }
+  if (input.newPassword.length < 6) {
+    throw new Error('Password must be at least 6 characters.')
+  }
+
+  const { data: sessionData } = await supabase.auth.getSession()
+  const token = sessionData.session?.access_token
+  if (!token) {
+    throw new Error('Please sign in again before changing a member password.')
+  }
+
+  const url = `${SUPABASE_URL}/functions/v1/update-member-password`
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      storeId: input.storeId,
+      targetUserId: input.targetUserId,
+      newPassword: input.newPassword
+    })
+  })
+
+  const body = (await res.json().catch(() => ({}))) as { error?: string }
+  if (!res.ok) {
+    throw new Error(
+      body.error ||
+        'Could not update member password. Ensure the update-member-password Edge Function is deployed.'
+    )
+  }
 }
 
 export async function removeStoreMember(memberId: string): Promise<void> {
@@ -598,8 +654,11 @@ export async function recordSale(input: {
   lines: { itemId: string; quantity: number }[]
   note?: string
   soldByName?: string
+  discountPaise?: number
 }): Promise<{
   saleId: string
+  subtotalPaise?: number
+  discountPaise?: number
   totalPaise: number
   totalItems: number
   paymentMethod: PaymentMethod
@@ -609,6 +668,7 @@ export async function recordSale(input: {
     item_id: line.itemId,
     quantity: line.quantity
   }))
+  const requestedDiscount = Math.max(0, Math.round(input.discountPaise ?? 0))
 
   const queueSaleOffline = () => {
     const effective = applyPendingQueueToItems(
@@ -623,7 +683,7 @@ export async function recordSale(input: {
       unitCostPaise: number | null
       quantity: number
     }[] = []
-    let totalPaise = 0
+    let subtotalPaise = 0
     let totalCostPaise = 0
     let hasCostData = false
     let totalItems = 0
@@ -646,13 +706,18 @@ export async function recordSale(input: {
         unitCostPaise: item.costPaise ?? null,
         quantity: line.quantity
       })
-      totalPaise += item.pricePaise * line.quantity
+      subtotalPaise += item.pricePaise * line.quantity
       if (item.costPaise !== null && item.costPaise !== undefined) {
         hasCostData = true
         totalCostPaise += item.costPaise * line.quantity
       }
       totalItems += line.quantity
     }
+
+    if (requestedDiscount > subtotalPaise) {
+      throw new Error('Discount cannot exceed the sale subtotal.')
+    }
+    const totalPaise = subtotalPaise - requestedDiscount
 
     const actionId = crypto.randomUUID()
     const actorName = input.soldByName || readOfflineAuthSnapshot()?.fullName || 'Stall Keeper'
@@ -665,6 +730,8 @@ export async function recordSale(input: {
       lines: offlineLines,
       note: input.note?.trim() || null,
       soldByName: actorName,
+      subtotalPaise,
+      discountPaise: requestedDiscount,
       totalPaise,
       totalCostPaise: hasCostData ? totalCostPaise : null,
       totalItems,
@@ -674,6 +741,8 @@ export async function recordSale(input: {
 
     return {
       saleId: `offline-${actionId}`,
+      subtotalPaise,
+      discountPaise: requestedDiscount,
       totalPaise,
       totalItems,
       paymentMethod: input.paymentMethod,
@@ -686,15 +755,21 @@ export async function recordSale(input: {
   }
 
   try {
-    const { data, error } = await supabase.rpc('record_sale', {
+    const rpcArgs: Record<string, unknown> = {
       p_store_id: input.storeId,
       p_payment_method: input.paymentMethod,
       p_items: payload,
       p_note: input.note?.trim() || null
-    })
+    }
+    if (requestedDiscount > 0) {
+      rpcArgs.p_discount_paise = requestedDiscount
+    }
+    const { data, error } = await supabase.rpc('record_sale', rpcArgs)
     if (error) throw error
     return data as {
       saleId: string
+      subtotalPaise?: number
+      discountPaise?: number
       totalPaise: number
       totalItems: number
       paymentMethod: PaymentMethod
@@ -712,6 +787,76 @@ export async function voidSale(saleId: string): Promise<void> {
     p_sale_id: saleId
   })
   if (error) throw error
+}
+
+export interface EditSaleLineInput {
+  itemId: string | null
+  itemNameSnapshot: string
+  unitPricePaise: number
+  unitCostPaise?: number | null
+  quantity: number
+}
+
+export async function updateSale(input: {
+  storeId: string
+  saleId: string
+  paymentMethod: PaymentMethod
+  discountPaise: number
+  note?: string | null
+  editNote?: string | null
+  items?: EditSaleLineInput[] | null
+  isPendingSync?: boolean
+}): Promise<void> {
+  const cleanDiscount = Math.max(0, Math.round(input.discountPaise))
+  const cleanNote = input.note?.trim() || null
+
+  if (input.isPendingSync || input.saleId.startsWith('offline-')) {
+    const actionId = input.saleId.replace(/^offline-/, '')
+    updatePendingOfflineSale(input.storeId, actionId, {
+      paymentMethod: input.paymentMethod,
+      discountPaise: cleanDiscount,
+      note: cleanNote,
+      lines: input.items
+        ? input.items
+            .filter((line) => Boolean(line.itemId))
+            .map((line) => ({
+              itemId: line.itemId!,
+              itemName: line.itemNameSnapshot,
+              unitPricePaise: line.unitPricePaise,
+              unitCostPaise: line.unitCostPaise ?? null,
+              quantity: line.quantity
+            }))
+        : undefined
+    })
+    return
+  }
+
+  const rpcItems = input.items
+    ? input.items.map((line) => ({
+        item_id: line.itemId,
+        item_name_snapshot: line.itemNameSnapshot,
+        unit_price_paise: line.unitPricePaise,
+        unit_cost_paise: line.unitCostPaise ?? null,
+        quantity: line.quantity
+      }))
+    : null
+
+  const { error } = await supabase.rpc('update_sale', {
+    p_sale_id: input.saleId,
+    p_payment_method: input.paymentMethod,
+    p_discount_paise: cleanDiscount,
+    p_note: cleanNote,
+    p_items: rpcItems,
+    p_edit_note: input.editNote?.trim() || null
+  })
+  if (error) {
+    if (error.code === 'PGRST202' || String(error.message ?? '').includes('update_sale')) {
+      throw new Error(
+        'Database update required: run supabase/migrations/004_sales_edit_and_discounts.sql in Supabase SQL Editor.'
+      )
+    }
+    throw error
+  }
 }
 
 export async function fetchStoreSales(
@@ -739,27 +884,49 @@ export async function fetchStoreSales(
     }
 
     const salesSelect = includeCost
+      ? 'id, store_id, sold_by_name, payment_method, subtotal_paise, discount_paise, total_paise, total_cost_paise, total_items, note, status, voided_at, edited_at, edit_note, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, unit_cost_paise, quantity, line_total_paise, line_cost_paise)'
+      : 'id, store_id, sold_by_name, payment_method, subtotal_paise, discount_paise, total_paise, total_items, note, status, voided_at, edited_at, edit_note, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise)'
+
+    const legacySalesSelect = includeCost
       ? 'id, store_id, sold_by_name, payment_method, total_paise, total_cost_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, unit_cost_paise, quantity, line_total_paise, line_cost_paise)'
       : 'id, store_id, sold_by_name, payment_method, total_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise)'
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('sales')
       .select(salesSelect)
       .eq('store_id', storeId)
       .order('created_at', { ascending: false })
       .limit(limit)
 
+    if (error && (error.code === '42703' || String(error.message ?? '').includes('column'))) {
+      const retry = await supabase
+        .from('sales')
+        .select(legacySalesSelect)
+        .eq('store_id', storeId)
+        .order('created_at', { ascending: false })
+        .limit(limit)
+      data = retry.data
+      error = retry.error
+    }
+
     if (error) throw error
 
     const serverSales: SaleRecord[] = (data ?? []).map((rawRow) => {
       const row = rawRow as unknown as Record<string, unknown>
       const rawItems = Array.isArray(row.sale_items) ? (row.sale_items as Record<string, unknown>[]) : []
+      const totalPaise = Number(row.total_paise ?? 0)
+      const discountPaise = Number(row.discount_paise ?? 0)
       return {
         id: String(row.id),
         storeId: String(row.store_id),
         soldByName: String(row.sold_by_name ?? 'Stall Keeper'),
         paymentMethod: row.payment_method as PaymentMethod,
-        totalPaise: Number(row.total_paise ?? 0),
+        subtotalPaise:
+          row.subtotal_paise !== null && row.subtotal_paise !== undefined
+            ? Number(row.subtotal_paise)
+            : totalPaise + discountPaise,
+        discountPaise,
+        totalPaise,
         totalCostPaise:
           includeCost && row.total_cost_paise !== null && row.total_cost_paise !== undefined
             ? Number(row.total_cost_paise)
@@ -768,6 +935,8 @@ export async function fetchStoreSales(
         note: (row.note as string | null) ?? null,
         status: row.status as 'Completed' | 'Voided',
         voidedAt: (row.voided_at as string | null) ?? null,
+        editedAt: (row.edited_at as string | null) ?? null,
+        editNote: (row.edit_note as string | null) ?? null,
         createdAt: String(row.created_at),
         items: rawItems.map((si) => ({
           id: String(si.id),
@@ -877,12 +1046,16 @@ export async function syncStoreOfflineQueue(storeId: string): Promise<SyncQueueS
             item_id: line.itemId,
             quantity: line.quantity
           }))
-          const { error } = await supabase.rpc('record_sale', {
+          const rpcArgs: Record<string, unknown> = {
             p_store_id: action.storeId,
             p_payment_method: action.paymentMethod,
             p_items: payload,
             p_note: action.note
-          })
+          }
+          if ((action.discountPaise ?? 0) > 0) {
+            rpcArgs.p_discount_paise = action.discountPaise
+          }
+          const { error } = await supabase.rpc('record_sale', rpcArgs)
           if (error) throw error
         } else if (action.type === 'restock') {
           const { error } = await supabase.rpc('adjust_item_stock', {

@@ -15,25 +15,27 @@ export default {
         sans: ['Plus Jakarta Sans', 'Inter', 'system-ui', '-apple-system', 'sans-serif']
       },
       colors: {
+        // POPSPOT primary ink/neutral scale (mapped to existing plum tokens)
         plum: {
-          50: '#faf5ff',
-          100: '#f3e8ff',
-          200: '#e9d5ff',
-          300: '#d8b4fe',
-          400: '#c084fc',
-          500: '#9333ea',
-          600: '#7e22ce',
-          700: '#6b21a8',
-          800: '#581c87',
-          900: '#3b0764',
-          950: '#23043d'
+          50: '#fafafa',
+          100: '#f1f1f1',
+          200: '#e2e2e2',
+          300: '#c4c4c4',
+          400: '#8a8a8a',
+          500: '#5c5c5c',
+          600: '#333333',
+          700: '#141414',
+          800: '#0a0a0a',
+          900: '#050505',
+          950: '#000000'
         },
+        // POPSPOT signature gold → warm amber halftone scale
         honey: {
-          50: '#fffbeb',
-          100: '#fef3c7',
-          200: '#fde68a',
-          300: '#fcd34d',
-          400: '#fbbf24',
+          50: '#fffbe6',
+          100: '#fff3b0',
+          200: '#ffe566',
+          300: '#ffd426',
+          400: '#ffbf00',
           500: '#f59e0b',
           600: '#d97706',
           700: '#b45309',

@@ -4,6 +4,8 @@ import {
   Check,
   Copy,
   KeyRound,
+  Lock,
+  Pencil,
   Plus,
   RefreshCw,
   Shield,
@@ -19,6 +21,8 @@ import {
   joinStoreWithCode,
   regenerateStoreJoinCode,
   removeStoreMember,
+  updateMemberPassword,
+  updateMyPassword,
   updateStoreMember,
   updateStoreSettings
 } from '../../lib/posService'
@@ -30,7 +34,8 @@ import {
   Card,
   ConfirmDialog,
   Modal,
-  PageLoader
+  PageLoader,
+  PasswordInput
 } from '../../components/ui/UiPrimitives'
 
 export function StoresPage() {
@@ -49,6 +54,21 @@ export function StoresPage() {
     Boolean(activeStore?.allowKeeperCatalogEdit)
   )
   const [settingsSaved, setSettingsSaved] = useState(false)
+  const [settingsError, setSettingsError] = useState<string | null>(null)
+
+  const [myNewPassword, setMyNewPassword] = useState('')
+  const [myConfirmPassword, setMyConfirmPassword] = useState('')
+  const [myPasswordMsg, setMyPasswordMsg] = useState<string | null>(null)
+  const [myPasswordError, setMyPasswordError] = useState<string | null>(null)
+
+  const [passwordMember, setPasswordMember] = useState<StoreMember | null>(null)
+  const [memberNewPassword, setMemberNewPassword] = useState('')
+  const [memberConfirmPassword, setMemberConfirmPassword] = useState('')
+  const [memberPasswordError, setMemberPasswordError] = useState<string | null>(null)
+
+  const [renameTargetOpen, setRenameTargetOpen] = useState(false)
+  const [quickRenameValue, setQuickRenameValue] = useState('')
+  const [quickRenameError, setQuickRenameError] = useState<string | null>(null)
 
   const [newStoreOpen, setNewStoreOpen] = useState(false)
   const [newStoreName, setNewStoreName] = useState('')
@@ -80,6 +100,7 @@ export function StoresPage() {
     setSettingsCurrency(store.currencySymbol)
     setAllowKeeperEdit(store.allowKeeperCatalogEdit)
     setSettingsSaved(false)
+    setSettingsError(null)
   }
 
   useEffect(() => {
@@ -91,8 +112,12 @@ export function StoresPage() {
   const updateSettingsMutation = useMutation({
     mutationFn: async () => {
       if (!storeId) throw new Error('No store selected')
+      const cleanName = settingsName.trim()
+      if (cleanName.length < 2) {
+        throw new Error('Store name must be at least 2 characters.')
+      }
       await updateStoreSettings(storeId, {
-        name: settingsName,
+        name: cleanName,
         location: settingsLocation || null,
         currencySymbol: settingsCurrency,
         allowKeeperCatalogEdit: allowKeeperEdit
@@ -100,7 +125,84 @@ export function StoresPage() {
       await refreshStores(storeId)
     },
     onSuccess: () => {
+      setSettingsError(null)
       setSettingsSaved(true)
+    },
+    onError: (err) => {
+      setSettingsSaved(false)
+      setSettingsError(err instanceof Error ? err.message : 'Unable to save store settings.')
+    }
+  })
+
+  const quickRenameMutation = useMutation({
+    mutationFn: async () => {
+      if (!activeStore) throw new Error('No store selected')
+      const cleanName = quickRenameValue.trim()
+      if (cleanName.length < 2) {
+        throw new Error('Store name must be at least 2 characters.')
+      }
+      await updateStoreSettings(activeStore.id, {
+        name: cleanName,
+        location: activeStore.location,
+        currencySymbol: activeStore.currencySymbol,
+        allowKeeperCatalogEdit: activeStore.allowKeeperCatalogEdit
+      })
+      await refreshStores(activeStore.id)
+    },
+    onSuccess: () => {
+      setRenameTargetOpen(false)
+      setQuickRenameError(null)
+    },
+    onError: (err) => {
+      setQuickRenameError(err instanceof Error ? err.message : 'Unable to update store name.')
+    }
+  })
+
+  const myPasswordMutation = useMutation({
+    mutationFn: async () => {
+      if (myNewPassword.length < 6) {
+        throw new Error('Password must be at least 6 characters.')
+      }
+      if (myNewPassword !== myConfirmPassword) {
+        throw new Error('Passwords do not match.')
+      }
+      await updateMyPassword(myNewPassword)
+    },
+    onSuccess: () => {
+      setMyNewPassword('')
+      setMyConfirmPassword('')
+      setMyPasswordError(null)
+      setMyPasswordMsg('Password updated successfully!')
+    },
+    onError: (err) => {
+      setMyPasswordMsg(null)
+      setMyPasswordError(err instanceof Error ? err.message : 'Unable to update password.')
+    }
+  })
+
+  const memberPasswordMutation = useMutation({
+    mutationFn: async () => {
+      if (!passwordMember || !storeId) throw new Error('Select a store account first.')
+      if (memberNewPassword.length < 6) {
+        throw new Error('Password must be at least 6 characters.')
+      }
+      if (memberNewPassword !== memberConfirmPassword) {
+        throw new Error('Passwords do not match.')
+      }
+      await updateMemberPassword({
+        storeId,
+        targetUserId: passwordMember.userId,
+        newPassword: memberNewPassword
+      })
+    },
+    onSuccess: () => {
+      setPasswordMember(null)
+      setMemberNewPassword('')
+      setMemberConfirmPassword('')
+      setMemberPasswordError(null)
+    },
+    onError: (err) => {
+      setMemberPasswordError(err instanceof Error ? err.message : 'Unable to update password.')
     }
   })
 
@@ -210,7 +312,24 @@ export function StoresPage() {
                     <StoreIcon className="h-5 w-5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="truncate font-bold text-slate-900">{store.name}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-bold text-slate-900">{store.name}</span>
+                      {isActive && canEditStore && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickRenameValue(store.name)
+                            setQuickRenameError(null)
+                            setRenameTargetOpen(true)
+                          }}
+                          title="Edit store name"
+                          aria-label="Edit store name"
+                          className="shrink-0 rounded-md p-1 text-plum-500 transition hover:bg-plum-100 hover:text-plum-800"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                     <div className="truncate text-xs text-slate-500">
                       {store.location || 'No location set'}
                     </div>
@@ -328,6 +447,22 @@ export function StoresPage() {
                           <option value="Manager">Manager</option>
                           <option value="Keeper">Keeper</option>
                         </select>
+                        {member.role !== 'Owner' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPasswordMember(member)
+                              setMemberNewPassword('')
+                              setMemberConfirmPassword('')
+                              setMemberPasswordError(null)
+                            }}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-plum-100 hover:text-plum-800"
+                            title="Change password"
+                            aria-label={`Change password for ${member.fullName}`}
+                          >
+                            <Lock className="h-4 w-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setMemberToRemove(member)}
@@ -359,13 +494,18 @@ export function StoresPage() {
             <form onSubmit={handleSaveSettings} className="space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Store Name
+                  Store Name *
                 </label>
                 <input
                   type="text"
+                  required
+                  minLength={2}
                   disabled={!canEditStore}
                   value={settingsName}
-                  onChange={(e) => setSettingsName(e.target.value)}
+                  onChange={(e) => {
+                    setSettingsName(e.target.value)
+                    setSettingsSaved(false)
+                  }}
                   className="w-full rounded-xl border border-plum-200 px-3.5 py-2 text-sm outline-none focus:border-plum-500 disabled:bg-slate-50"
                 />
               </div>
@@ -379,7 +519,10 @@ export function StoresPage() {
                     type="text"
                     disabled={!canEditStore}
                     value={settingsLocation}
-                    onChange={(e) => setSettingsLocation(e.target.value)}
+                    onChange={(e) => {
+                      setSettingsLocation(e.target.value)
+                      setSettingsSaved(false)
+                    }}
                     placeholder="e.g. Evening Bazaar"
                     className="w-full rounded-xl border border-plum-200 px-3.5 py-2 text-sm outline-none focus:border-plum-500 disabled:bg-slate-50"
                   />
@@ -393,7 +536,10 @@ export function StoresPage() {
                     disabled={!canEditStore}
                     maxLength={4}
                     value={settingsCurrency}
-                    onChange={(e) => setSettingsCurrency(e.target.value)}
+                    onChange={(e) => {
+                      setSettingsCurrency(e.target.value)
+                      setSettingsSaved(false)
+                    }}
                     className="w-full rounded-xl border border-plum-200 px-3 py-2 text-sm font-bold outline-none focus:border-plum-500 disabled:bg-slate-50"
                   />
                 </div>
@@ -404,7 +550,10 @@ export function StoresPage() {
                   type="checkbox"
                   disabled={!canEditStore}
                   checked={allowKeeperEdit}
-                  onChange={(e) => setAllowKeeperEdit(e.target.checked)}
+                  onChange={(e) => {
+                    setAllowKeeperEdit(e.target.checked)
+                    setSettingsSaved(false)
+                  }}
                   className="mt-0.5 h-4 w-4 rounded border-plum-300 text-plum-700"
                 />
                 <span>
@@ -414,6 +563,12 @@ export function StoresPage() {
                   </span>
                 </span>
               </label>
+
+              {settingsError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                  {settingsError}
+                </div>
+              )}
 
               {canEditStore && (
                 <div className="flex items-center justify-between">
@@ -446,6 +601,72 @@ export function StoresPage() {
         )}
       </div>
 
+      {/* My Account Password Card */}
+      <Card className="p-5">
+        <div className="mb-4 flex items-center gap-2">
+          <Lock className="h-5 w-5 text-plum-700" />
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Your Account Password</h2>
+            <p className="text-xs text-slate-500">
+              Signed in as <strong className="text-slate-700">{user?.email ?? '—'}</strong>. Use the eye icon to view or hide your password while typing.
+            </p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            myPasswordMutation.mutate()
+          }}
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:items-end"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">New Password</label>
+            <PasswordInput
+              required
+              minLength={6}
+              autoComplete="new-password"
+              value={myNewPassword}
+              onChange={(e) => {
+                setMyNewPassword(e.target.value)
+                setMyPasswordMsg(null)
+              }}
+              placeholder="At least 6 characters"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Confirm Password</label>
+            <PasswordInput
+              required
+              minLength={6}
+              autoComplete="new-password"
+              value={myConfirmPassword}
+              onChange={(e) => {
+                setMyConfirmPassword(e.target.value)
+                setMyPasswordMsg(null)
+              }}
+              placeholder="Re-enter new password"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Button type="submit" loading={myPasswordMutation.isPending} className="w-full sm:w-auto">
+              Update Password
+            </Button>
+          </div>
+        </form>
+
+        {myPasswordError && (
+          <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            {myPasswordError}
+          </div>
+        )}
+        {myPasswordMsg && (
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">
+            {myPasswordMsg}
+          </div>
+        )}
+      </Card>
+
       {/* Add New Offline Store Modal */}
       <Modal
         open={newStoreOpen}
@@ -468,7 +689,7 @@ export function StoresPage() {
               required
               value={newStoreName}
               onChange={(e) => setNewStoreName(e.target.value)}
-              placeholder="e.g. Purple Bee - Sunday Flea Stall"
+              placeholder="e.g. POPSPOT - Sunday Flea Stall"
               className="w-full rounded-xl border border-plum-200 px-3.5 py-2.5 text-sm outline-none focus:border-plum-500"
             />
           </div>
@@ -556,6 +777,102 @@ export function StoresPage() {
         }}
         onCancel={() => setMemberToRemove(null)}
       />
+
+      {/* Quick Edit Store Name Modal */}
+      <Modal
+        open={renameTargetOpen}
+        onClose={() => setRenameTargetOpen(false)}
+        title="Edit Store Name"
+        subtitle="Update your offline store display name across all pages and reports."
+        maxWidth="max-w-sm"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            quickRenameMutation.mutate()
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Store Name *</label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              autoFocus
+              value={quickRenameValue}
+              onChange={(e) => setQuickRenameValue(e.target.value)}
+              className="w-full rounded-xl border border-plum-200 px-3.5 py-2.5 text-sm outline-none focus:border-plum-500"
+            />
+          </div>
+          {quickRenameError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              {quickRenameError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" type="button" onClick={() => setRenameTargetOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={quickRenameMutation.isPending}>
+              Save Name
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Owner Edit Member Password Modal */}
+      <Modal
+        open={Boolean(passwordMember)}
+        onClose={() => setPasswordMember(null)}
+        title={`Change Password · ${passwordMember?.fullName ?? ''}`}
+        subtitle={passwordMember?.email ? `Account: ${passwordMember.email}` : 'Set a new password for this store account.'}
+        maxWidth="max-w-sm"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            memberPasswordMutation.mutate()
+          }}
+          className="space-y-3.5"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">New Password *</label>
+            <PasswordInput
+              required
+              minLength={6}
+              autoComplete="new-password"
+              value={memberNewPassword}
+              onChange={(e) => setMemberNewPassword(e.target.value)}
+              placeholder="At least 6 characters"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Confirm Password *</label>
+            <PasswordInput
+              required
+              minLength={6}
+              autoComplete="new-password"
+              value={memberConfirmPassword}
+              onChange={(e) => setMemberConfirmPassword(e.target.value)}
+              placeholder="Re-enter password"
+            />
+          </div>
+          {memberPasswordError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              {memberPasswordError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="outline" type="button" onClick={() => setPasswordMember(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={memberPasswordMutation.isPending}>
+              Save Password
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   )
 }

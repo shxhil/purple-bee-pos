@@ -1,7 +1,13 @@
 export type StoreRole = 'Owner' | 'Manager' | 'Keeper'
 export type PaymentMethod = 'Cash' | 'UPI'
 export type SaleStatus = 'Completed' | 'Voided'
-export type StockReason = 'InitialStock' | 'Restock' | 'Sale' | 'VoidRestore' | 'ManualAdjust'
+export type StockReason =
+  | 'InitialStock'
+  | 'Restock'
+  | 'Sale'
+  | 'VoidRestore'
+  | 'ManualAdjust'
+  | 'SaleEdit'
 
 export interface Store {
   id: string
@@ -69,16 +75,34 @@ export interface SaleRecord {
   storeId: string
   soldByName: string
   paymentMethod: PaymentMethod
+  subtotalPaise?: number | null
+  discountPaise?: number
   totalPaise: number
   totalCostPaise?: number | null
   totalItems: number
   note: string | null
   status: SaleStatus
   voidedAt: string | null
+  editedAt?: string | null
+  editNote?: string | null
   createdAt: string
   items: SaleItemLine[]
   isPendingSync?: boolean
   syncError?: string | null
+}
+
+export interface TopSellingItem {
+  itemKey: string
+  itemId: string | null
+  itemName: string
+  unitsSold: number
+  ordersCount: number
+  grossRevenuePaise: number
+  revenuePaise: number
+  costPaise: number | null
+  profitPaise: number | null
+  unitSharePercent: number
+  revenueSharePercent: number
 }
 
 export interface StockMovement {
@@ -112,6 +136,8 @@ export type PendingOfflineAction =
       lines: PendingOfflineSaleLine[]
       note: string | null
       soldByName: string
+      subtotalPaise?: number
+      discountPaise?: number
       totalPaise: number
       totalCostPaise?: number | null
       totalItems: number

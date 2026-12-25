@@ -1,4 +1,11 @@
-import type { CartEntry, CatalogItem, PaymentMethod, SaleRecord, StoreCategory } from '../types/api'
+import type {
+  CartEntry,
+  CatalogItem,
+  PaymentMethod,
+  SaleRecord,
+  StoreCategory,
+  TopSellingItem
+} from '../types/api'
 
 export const ALLOWED_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp']
 export const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
@@ -174,12 +181,28 @@ export function getSaleCostPaise(
   return { costPaise: 0, hasAnyCost: false, uncostedUnits: sale.totalItems }
 }
 
+export function computeSaleSubtotalPaise(
+  sale: Pick<SaleRecord, 'subtotalPaise' | 'discountPaise' | 'totalPaise' | 'items'>
+): number {
+  if (sale.items && sale.items.length > 0) {
+    return sale.items.reduce((acc, line) => acc + line.lineTotalPaise, 0)
+  }
+  if (typeof sale.subtotalPaise === 'number' && Number.isFinite(sale.subtotalPaise)) {
+    return sale.subtotalPaise
+  }
+  return sale.totalPaise + Math.max(0, sale.discountPaise ?? 0)
+}
+
 export function computeSalesBreakdown(
-  sales: Pick<SaleRecord, 'status' | 'paymentMethod' | 'totalPaise' | 'totalCostPaise' | 'totalItems' | 'items'>[]
+  sales: Pick<
+    SaleRecord,
+    'status' | 'paymentMethod' | 'totalPaise' | 'discountPaise' | 'totalCostPaise' | 'totalItems' | 'items'
+  >[]
 ): {
   completedCount: number
   voidedCount: number
   totalRevenuePaise: number
+  totalDiscountPaise: number
   totalCostPaise: number
   totalProfitPaise: number
   profitMarginPercent: number
@@ -191,6 +214,7 @@ export function computeSalesBreakdown(
   let completedCount = 0
   let voidedCount = 0
   let totalRevenuePaise = 0
+  let totalDiscountPaise = 0
   let totalCostPaise = 0
   let uncostedUnitsSold = 0
   let cashRevenuePaise = 0
@@ -204,6 +228,7 @@ export function computeSalesBreakdown(
     }
     completedCount += 1
     totalRevenuePaise += sale.totalPaise
+    totalDiscountPaise += Math.max(0, sale.discountPaise ?? 0)
     totalUnitsSold += sale.totalItems
     const costInfo = getSaleCostPaise(sale)
     totalCostPaise += costInfo.costPaise
@@ -219,6 +244,7 @@ export function computeSalesBreakdown(
     completedCount,
     voidedCount,
     totalRevenuePaise,
+    totalDiscountPaise,
     totalCostPaise,
     totalProfitPaise,
     profitMarginPercent,
@@ -227,6 +253,102 @@ export function computeSalesBreakdown(
     upiRevenuePaise,
     totalUnitsSold
   }
+}
+
+export function computeTopSellingItems(
+  sales: Pick<SaleRecord, 'status' | 'totalPaise' | 'subtotalPaise' | 'discountPaise' | 'items'>[],
+  sortBy: 'units' | 'revenue' = 'units',
+  includeCost = false
+): TopSellingItem[] {
+  const buckets = new Map<
+    string,
+    {
+      itemKey: string
+      itemId: string | null
+      itemName: string
+      unitsSold: number
+      ordersCount: number
+      grossRevenuePaise: number
+      revenuePaise: number
+      costPaise: number
+      hasAnyCost: boolean
+    }
+  >()
+
+  for (const sale of sales) {
+    if (sale.status === 'Voided' || !sale.items || sale.items.length === 0) {
+      continue
+    }
+
+    const grossSum = sale.items.reduce((acc, line) => acc + line.lineTotalPaise, 0)
+    const ratio =
+      grossSum > 0 && sale.totalPaise >= 0 ? Math.min(1, sale.totalPaise / grossSum) : 1
+    const seenInSale = new Set<string>()
+
+    for (const line of sale.items) {
+      const normalizedName = line.itemNameSnapshot.trim() || 'Item'
+      const itemKey = line.itemId ? `id:${line.itemId}` : `name:${normalizedName.toLowerCase()}`
+
+      let bucket = buckets.get(itemKey)
+      if (!bucket) {
+        bucket = {
+          itemKey,
+          itemId: line.itemId ?? null,
+          itemName: normalizedName,
+          unitsSold: 0,
+          ordersCount: 0,
+          grossRevenuePaise: 0,
+          revenuePaise: 0,
+          costPaise: 0,
+          hasAnyCost: false
+        }
+        buckets.set(itemKey, bucket)
+      }
+
+      bucket.unitsSold += line.quantity
+      bucket.grossRevenuePaise += line.lineTotalPaise
+      bucket.revenuePaise += Math.round(line.lineTotalPaise * ratio)
+
+      if (includeCost && line.lineCostPaise !== null && line.lineCostPaise !== undefined) {
+        bucket.hasAnyCost = true
+        bucket.costPaise += line.lineCostPaise
+      }
+
+      if (!seenInSale.has(itemKey)) {
+        seenInSale.add(itemKey)
+        bucket.ordersCount += 1
+      }
+    }
+  }
+
+  const list = Array.from(buckets.values())
+  const totalUnits = list.reduce((acc, item) => acc + item.unitsSold, 0)
+  const totalRevenue = list.reduce((acc, item) => acc + item.revenuePaise, 0)
+
+  list.sort((a, b) => {
+    if (sortBy === 'revenue') {
+      if (b.revenuePaise !== a.revenuePaise) return b.revenuePaise - a.revenuePaise
+      if (b.unitsSold !== a.unitsSold) return b.unitsSold - a.unitsSold
+      return a.itemName.localeCompare(b.itemName)
+    }
+    if (b.unitsSold !== a.unitsSold) return b.unitsSold - a.unitsSold
+    if (b.revenuePaise !== a.revenuePaise) return b.revenuePaise - a.revenuePaise
+    return a.itemName.localeCompare(b.itemName)
+  })
+
+  return list.map((item) => ({
+    itemKey: item.itemKey,
+    itemId: item.itemId,
+    itemName: item.itemName,
+    unitsSold: item.unitsSold,
+    ordersCount: item.ordersCount,
+    grossRevenuePaise: item.grossRevenuePaise,
+    revenuePaise: item.revenuePaise,
+    costPaise: includeCost && item.hasAnyCost ? item.costPaise : null,
+    profitPaise: includeCost && item.hasAnyCost ? item.revenuePaise - item.costPaise : null,
+    unitSharePercent: totalUnits > 0 ? (item.unitsSold / totalUnits) * 100 : 0,
+    revenueSharePercent: totalRevenue > 0 ? (item.revenuePaise / totalRevenue) * 100 : 0
+  }))
 }
 
 export function buildSalesCsv(
@@ -249,18 +371,22 @@ export function buildSalesCsv(
     'Payment Method',
     'Sold By',
     'Items Count',
+    `Subtotal (${currencySymbol})`,
+    `Discount (${currencySymbol})`,
     `Total (${currencySymbol})`
   ]
   if (includeCostColumns) {
     headerFields.push(`Cost (${currencySymbol})`, `Profit (${currencySymbol})`)
   }
-  headerFields.push('Line Items', 'Note')
+  headerFields.push('Line Items', 'Note', 'Edited At', 'Edit Note')
   const header = headerFields.join(',')
 
   const rows = sales.map((s) => {
     const lineSummary = s.items
       .map((i) => `${i.itemNameSnapshot} x${i.quantity} (${formatMoney(i.lineTotalPaise, currencySymbol)})`)
       .join(' | ')
+    const subtotalPaise = computeSaleSubtotalPaise(s)
+    const discountPaise = Math.max(0, s.discountPaise ?? 0)
 
     const cells = [
       escapeCsv(s.id),
@@ -269,6 +395,8 @@ export function buildSalesCsv(
       escapeCsv(s.paymentMethod),
       escapeCsv(s.soldByName),
       escapeCsv(s.totalItems),
+      escapeCsv((subtotalPaise / 100).toFixed(2)),
+      escapeCsv((discountPaise / 100).toFixed(2)),
       escapeCsv((s.totalPaise / 100).toFixed(2))
     ]
     if (includeCostColumns) {
@@ -278,8 +406,60 @@ export function buildSalesCsv(
         escapeCsv(costInfo.hasAnyCost ? ((s.totalPaise - costInfo.costPaise) / 100).toFixed(2) : '')
       )
     }
-    cells.push(escapeCsv(lineSummary), escapeCsv(s.note ?? ''))
+    cells.push(
+      escapeCsv(lineSummary),
+      escapeCsv(s.note ?? ''),
+      escapeCsv(s.editedAt ? new Date(s.editedAt).toLocaleString('en-IN') : ''),
+      escapeCsv(s.editNote ?? '')
+    )
 
+    return cells.join(',')
+  })
+
+  return [header, ...rows].join('\n')
+}
+
+export function buildTopSellingCsv(
+  items: TopSellingItem[],
+  currencySymbol = '₹',
+  includeCostColumns = false
+): string {
+  const escapeCsv = (val: string | number | null | undefined) => {
+    const str = String(val ?? '')
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`
+    }
+    return str
+  }
+
+  const headerFields = [
+    'Rank',
+    'Item Name',
+    'Units Sold',
+    'Unit Share (%)',
+    'Orders Count',
+    `Revenue (${currencySymbol})`
+  ]
+  if (includeCostColumns) {
+    headerFields.push(`Cost (${currencySymbol})`, `Profit (${currencySymbol})`)
+  }
+  const header = headerFields.join(',')
+
+  const rows = items.map((item, idx) => {
+    const cells = [
+      escapeCsv(idx + 1),
+      escapeCsv(item.itemName),
+      escapeCsv(item.unitsSold),
+      escapeCsv(item.unitSharePercent.toFixed(1)),
+      escapeCsv(item.ordersCount),
+      escapeCsv((item.revenuePaise / 100).toFixed(2))
+    ]
+    if (includeCostColumns) {
+      cells.push(
+        escapeCsv(item.costPaise !== null ? (item.costPaise / 100).toFixed(2) : ''),
+        escapeCsv(item.profitPaise !== null ? (item.profitPaise / 100).toFixed(2) : '')
+      )
+    }
     return cells.join(',')
   })
 

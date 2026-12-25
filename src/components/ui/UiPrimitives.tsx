@@ -1,5 +1,5 @@
-import { useEffect, type ButtonHTMLAttributes, type ReactNode } from 'react'
-import { Loader2, X } from 'lucide-react'
+import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { Eye, EyeOff, Loader2, X } from 'lucide-react'
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'outline' | 'danger' | 'ghost'
@@ -195,11 +195,45 @@ export function EmptyState({
   )
 }
 
-export function PageLoader({ label = 'Loading Purple Bee...' }: { label?: string }) {
+export function PageLoader({ label = 'Loading POPSPOT...' }: { label?: string }) {
   return (
     <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-slate-500">
       <Loader2 className="h-8 w-8 animate-spin text-plum-600" />
       <p className="text-sm font-medium">{label}</p>
+    </div>
+  )
+}
+
+interface PasswordInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> {
+  inputClassName?: string
+}
+
+export function PasswordInput({
+  className = '',
+  inputClassName = '',
+  disabled,
+  ...props
+}: PasswordInputProps) {
+  const [visible, setVisible] = useState(false)
+
+  return (
+    <div className={`relative ${className}`}>
+      <input
+        {...props}
+        disabled={disabled}
+        type={visible ? 'text' : 'password'}
+        className={`w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2.5 pr-11 text-sm outline-none transition focus:border-plum-500 focus:ring-2 focus:ring-plum-200 disabled:bg-slate-50 ${inputClassName}`}
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((prev) => !prev)}
+        disabled={disabled}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        title={visible ? 'Hide password' : 'Show password'}
+        className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 transition hover:bg-plum-50 hover:text-plum-800 disabled:opacity-50"
+      >
+        {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+      </button>
     </div>
   )
 }

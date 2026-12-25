@@ -23,7 +23,8 @@ import {
   computeCartSummary,
   formatMoney,
   getStockStatus,
-  mergeDisplayCategories
+  mergeDisplayCategories,
+  parsePriceToPaise
 } from '../../lib/validation'
 import type { CartEntry, CatalogItem, PaymentMethod } from '../../types/api'
 import { CategoryManagerModal } from '../../components/categories/CategoryManagerModal'
@@ -41,8 +42,11 @@ export function CatalogPosPage() {
   const [inspectItem, setInspectItem] = useState<CatalogItem | null>(null)
   const [inspectQty, setInspectQty] = useState(1)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash')
+  const [discountInput, setDiscountInput] = useState('')
   const [saleNote, setSaleNote] = useState('')
   const [saleBanner, setSaleBanner] = useState<{
+    subtotalPaise?: number
+    discountPaise?: number
     totalPaise: number
     totalItems: number
     paymentMethod: PaymentMethod
@@ -142,6 +146,16 @@ export function CatalogPosPage() {
 
   const cartSummary = useMemo(() => computeCartSummary(cartEntries), [cartEntries])
 
+  const checkoutDiscountPaise = useMemo(() => {
+    if (!discountInput.trim()) return 0
+    const parsed = parsePriceToPaise(discountInput)
+    if (!Number.isFinite(parsed) || parsed < 0) return 0
+    return parsed
+  }, [discountInput])
+
+  const checkoutDiscountInvalid = checkoutDiscountPaise > cartSummary.totalPaise
+  const checkoutFinalPaise = Math.max(0, cartSummary.totalPaise - checkoutDiscountPaise)
+
   const setItemQty = (item: CatalogItem, nextQty: number) => {
     const clamped = clampCartQuantity(nextQty, item.quantity)
     setCartQuantities((prev) => {
@@ -158,6 +172,9 @@ export function CatalogPosPage() {
   const saleMutation = useMutation({
     mutationFn: async () => {
       if (!storeId) throw new Error('No store selected')
+      if (checkoutDiscountInvalid) {
+        throw new Error(`Discount cannot exceed the subtotal (${formatMoney(cartSummary.totalPaise, currency)}).`)
+      }
       const actorName =
         (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name.trim()) ||
         user?.email?.split('@')[0] ||
@@ -170,12 +187,14 @@ export function CatalogPosPage() {
           quantity: entry.quantity
         })),
         note: saleNote,
-        soldByName: actorName
+        soldByName: actorName,
+        discountPaise: checkoutDiscountPaise
       })
     },
     onSuccess: (res) => {
       setSaleBanner(res)
       setCartQuantities({})
+      setDiscountInput('')
       setSaleNote('')
       setCheckoutError(null)
       setCheckoutOpen(false)
@@ -220,6 +239,8 @@ export function CatalogPosPage() {
                 {saleBanner.totalItems} item{saleBanner.totalItems === 1 ? '' : 's'} ·{' '}
                 <strong>{formatMoney(saleBanner.totalPaise, currency)}</strong> via{' '}
                 <strong>{saleBanner.paymentMethod}</strong>
+                {(saleBanner.discountPaise ?? 0) > 0 &&
+                  ` (incl. ${formatMoney(saleBanner.discountPaise!, currency)} discount)`}
                 {saleBanner.queuedOffline && ' · Will sync automatically when online'}
               </span>
             </div>
@@ -693,27 +714,57 @@ export function CatalogPosPage() {
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              Sale Note (optional)
-            </label>
-            <input
-              type="text"
-              value={saleNote}
-              onChange={(e) => setSaleNote(e.target.value)}
-              placeholder="e.g. Paid by GPay / bundle discount"
-              className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 text-sm outline-none focus:border-plum-500"
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Bargain Discount ({currency}, optional)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={discountInput}
+                onChange={(e) => setDiscountInput(e.target.value)}
+                placeholder="0"
+                className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 text-sm font-semibold outline-none focus:border-plum-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Sale Note (optional)
+              </label>
+              <input
+                type="text"
+                value={saleNote}
+                onChange={(e) => setSaleNote(e.target.value)}
+                placeholder="e.g. Paid by GPay / bundle deal"
+                className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 text-sm outline-none focus:border-plum-500"
+              />
+            </div>
           </div>
 
-          <div className="flex items-center justify-between rounded-2xl bg-plum-950 px-4 py-3 text-white">
-            <span className="text-sm font-medium text-plum-200">
-              Total ({cartSummary.totalItems} item{cartSummary.totalItems === 1 ? '' : 's'})
-            </span>
+          <div className="flex items-center justify-between rounded-2xl border-2 border-honey-400 bg-plum-950 px-4 py-3 text-white">
+            <div>
+              <span className="text-sm font-medium text-plum-200">
+                Total ({cartSummary.totalItems} item{cartSummary.totalItems === 1 ? '' : 's'})
+              </span>
+              {checkoutDiscountPaise > 0 && !checkoutDiscountInvalid && (
+                <div className="text-[11px] text-plum-300">
+                  Subtotal {formatMoney(cartSummary.totalPaise, currency)} − Discount{' '}
+                  {formatMoney(checkoutDiscountPaise, currency)}
+                </div>
+              )}
+            </div>
             <span className="text-2xl font-extrabold">
-              {formatMoney(cartSummary.totalPaise, currency)}
+              {formatMoney(checkoutFinalPaise, currency)}
             </span>
           </div>
+
+          {checkoutDiscountInvalid && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700">
+              Discount cannot exceed the subtotal ({formatMoney(cartSummary.totalPaise, currency)}).
+            </div>
+          )}
 
           {checkoutError && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
@@ -735,7 +786,7 @@ export function CatalogPosPage() {
               className="flex-[2]"
               size="lg"
               loading={saleMutation.isPending}
-              disabled={cartEntries.length === 0 || cartSummary.hasInvalidQty}
+              disabled={cartEntries.length === 0 || cartSummary.hasInvalidQty || checkoutDiscountInvalid}
               onClick={() => saleMutation.mutate()}
             >
               Record {paymentMethod} Sale

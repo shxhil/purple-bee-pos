@@ -1,17 +1,17 @@
 {
-  "name": "Purple Bee Stall Catalog & POS",
-  "short_name": "Purple Bee",
-  "description": "Visual stall catalog, inventory tracking, and fast Cash/UPI sales for Purple Bee offline stores.",
+  "name": "POPSPOT · Stall Catalog & POS",
+  "short_name": "POPSPOT",
+  "description": "Visual stall catalog, inventory tracking, and fast Cash/UPI sales for POPSPOT offline stores.",
   "start_url": "/app/catalog",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#faf5ff",
-  "theme_color": "#7e22ce",
+  "background_color": "#000000",
+  "theme_color": "#ffbf00",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/popspot-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

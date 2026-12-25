@@ -317,6 +317,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [stores, activeStoreId]
   )
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    document.title = activeStore?.name
+      ? `${activeStore.name} · POPSPOT`
+      : 'POPSPOT · Stall Catalog & Sales'
+  }, [activeStore?.name])
+
   const value = useMemo<AuthContextValue>(
     () => ({
       session,

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildSalesCsv,
+  buildTopSellingCsv,
   clampCartQuantity,
   computeCartSummary,
   computeSalesBreakdown,
+  computeSaleSubtotalPaise,
+  computeTopSellingItems,
   computeUnitMargin,
   formatMoney,
   getStockStatus,
@@ -168,11 +171,12 @@ describe('sales breakdown & CSV export', () => {
     }
   ]
 
-  it('excludes voided sales and computes revenue, cost, and profit totals', () => {
+  it('excludes voided sales and computes revenue, discount, cost, and profit totals', () => {
     expect(computeSalesBreakdown(sales)).toEqual({
       completedCount: 2,
       voidedCount: 1,
       totalRevenuePaise: 40000,
+      totalDiscountPaise: 0,
       totalCostPaise: 20000,
       totalProfitPaise: 20000,
       profitMarginPercent: 50,
@@ -183,9 +187,108 @@ describe('sales breakdown & CSV export', () => {
     })
   })
 
+  it('tracks bargain discount amounts and computes sale subtotal accurately', () => {
+    const discountedSale: SaleRecord = {
+      ...sales[0],
+      subtotalPaise: 15000,
+      discountPaise: 2000,
+      totalPaise: 13000
+    }
+    expect(computeSaleSubtotalPaise(discountedSale)).toBe(15000)
+    expect(computeSalesBreakdown([discountedSale])).toMatchObject({
+      totalRevenuePaise: 13000,
+      totalDiscountPaise: 2000,
+      totalProfitPaise: 5000
+    })
+  })
+
+  it('ranks most-selling items in strictly decreasing order excluding voided sales', () => {
+    const analyticsSales: SaleRecord[] = [
+      {
+        ...sales[0],
+        items: [
+          {
+            id: 'a1',
+            saleId: 's1',
+            itemId: 'clip',
+            itemNameSnapshot: 'Butterfly Clip',
+            unitPricePaise: 10000,
+            unitCostPaise: 4000,
+            quantity: 2,
+            lineTotalPaise: 20000,
+            lineCostPaise: 8000
+          },
+          {
+            id: 'a2',
+            saleId: 's1',
+            itemId: 'ring',
+            itemNameSnapshot: 'Pearl Ring',
+            unitPricePaise: 5000,
+            unitCostPaise: 2000,
+            quantity: 5,
+            lineTotalPaise: 25000,
+            lineCostPaise: 10000
+          }
+        ],
+        totalPaise: 45000,
+        discountPaise: 0
+      },
+      {
+        ...sales[1],
+        items: [
+          {
+            id: 'a3',
+            saleId: 's2',
+            itemId: 'clip',
+            itemNameSnapshot: 'Butterfly Clip',
+            unitPricePaise: 10000,
+            unitCostPaise: 4000,
+            quantity: 1,
+            lineTotalPaise: 10000,
+            lineCostPaise: 4000
+          }
+        ],
+        totalPaise: 10000,
+        discountPaise: 0
+      },
+      {
+        ...sales[2],
+        status: 'Voided',
+        items: [
+          {
+            id: 'a4',
+            saleId: 's3',
+            itemId: 'clip',
+            itemNameSnapshot: 'Butterfly Clip',
+            unitPricePaise: 10000,
+            unitCostPaise: 4000,
+            quantity: 99,
+            lineTotalPaise: 990000,
+            lineCostPaise: 396000
+          }
+        ]
+      }
+    ]
+
+    const byUnits = computeTopSellingItems(analyticsSales, 'units', true)
+    expect(byUnits.map((i) => i.itemName)).toEqual(['Pearl Ring', 'Butterfly Clip'])
+    expect(byUnits[0]).toMatchObject({ unitsSold: 5, ordersCount: 1, revenuePaise: 25000, profitPaise: 15000 })
+    expect(byUnits[1]).toMatchObject({ unitsSold: 3, ordersCount: 2, revenuePaise: 30000, profitPaise: 18000 })
+
+    const byRevenue = computeTopSellingItems(analyticsSales, 'revenue', false)
+    expect(byRevenue.map((i) => i.itemName)).toEqual(['Butterfly Clip', 'Pearl Ring'])
+    expect(byRevenue[0].profitPaise).toBeNull()
+
+    const csv = buildTopSellingCsv(byUnits, '₹', true)
+    expect(csv).toContain('Rank,Item Name,Units Sold')
+    expect(csv).toContain('Pearl Ring')
+    expect(csv).toContain('Profit (₹)')
+  })
+
   it('exports valid CSV rows with line item summary and optional cost/profit columns', () => {
     const keeperCsv = buildSalesCsv(sales, '₹', false)
     expect(keeperCsv).toContain('Payment Method')
+    expect(keeperCsv).toContain('Discount (₹)')
     expect(keeperCsv).not.toContain('Profit (₹)')
     expect(keeperCsv).toContain('Butterfly Clip x2 (₹150)')
     expect(keeperCsv).toContain('UPI')

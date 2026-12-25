@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -6,6 +6,7 @@ import {
   CloudOff,
   LogOut,
   Package,
+  Pencil,
   ReceiptIndianRupee,
   RefreshCw,
   ShoppingBag,
@@ -19,9 +20,9 @@ import {
   readOfflineQueue,
   removeOfflineAction
 } from '../../lib/offlineVault'
-import { syncStoreOfflineQueue } from '../../lib/posService'
+import { syncStoreOfflineQueue, updateStoreSettings } from '../../lib/posService'
 import type { PendingOfflineAction } from '../../types/api'
-import { Badge } from '../ui/UiPrimitives'
+import { Badge, Button, Modal } from '../ui/UiPrimitives'
 
 const NAV_ITEMS = [
   { to: '/app/catalog', label: 'Catalog & Sell', shortLabel: 'Catalog', icon: ShoppingBag },
@@ -31,10 +32,14 @@ const NAV_ITEMS = [
 ]
 
 export function AppLayout({ children }: { children: ReactNode }) {
-  const { user, stores, activeStore, selectStore, signOut } = useAuth()
+  const { user, stores, activeStore, selectStore, refreshStores, signOut } = useAuth()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [storeMenuOpen, setStoreMenuOpen] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameError, setRenameError] = useState<string | null>(null)
+  const [renameSaving, setRenameSaving] = useState(false)
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   )
@@ -42,6 +47,41 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const [isSyncing, setIsSyncing] = useState(false)
 
   const storeId = activeStore?.id ?? ''
+  const canEditStoreName = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
+
+  const openRenameModal = () => {
+    if (!activeStore) return
+    setRenameValue(activeStore.name)
+    setRenameError(null)
+    setStoreMenuOpen(false)
+    setRenameOpen(true)
+  }
+
+  const handleRenameSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!activeStore) return
+    const clean = renameValue.trim()
+    if (clean.length < 2) {
+      setRenameError('Store name must be at least 2 characters.')
+      return
+    }
+    setRenameSaving(true)
+    setRenameError(null)
+    try {
+      await updateStoreSettings(activeStore.id, {
+        name: clean,
+        location: activeStore.location,
+        currencySymbol: activeStore.currencySymbol,
+        allowKeeperCatalogEdit: activeStore.allowKeeperCatalogEdit
+      })
+      await refreshStores(activeStore.id)
+      setRenameOpen(false)
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : 'Unable to rename store.')
+    } finally {
+      setRenameSaving(false)
+    }
+  }
 
   const refreshQueueState = useCallback(() => {
     if (!storeId) {
@@ -109,16 +149,30 @@ export function AppLayout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen bg-plum-50/40 text-slate-900">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-plum-100 bg-white/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b-2 border-honey-400 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
-            <img src="/icon.svg" alt="Purple Bee" className="h-9 w-9 shrink-0 rounded-xl shadow-sm" />
+            <img
+              src="/popspot-logo.png"
+              alt="POPSPOT"
+              className="h-10 w-10 shrink-0 rounded-xl border border-plum-900 bg-black object-contain shadow-sm"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="truncate text-sm font-extrabold tracking-tight text-plum-950 sm:text-base">
-                  Purple Bee
+                  {activeStore?.name || 'POPSPOT'}
                 </span>
-                <span className="hidden text-xs font-medium text-plum-600 sm:inline">@purple.bee___</span>
+                {canEditStoreName && (
+                  <button
+                    type="button"
+                    onClick={openRenameModal}
+                    title="Edit store name"
+                    aria-label="Edit store name"
+                    className="rounded-md p-1 text-plum-500 transition hover:bg-plum-100 hover:text-plum-800"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               {activeStore && (
                 <div className="relative">
@@ -184,7 +238,17 @@ export function AppLayout({ children }: { children: ReactNode }) {
                             )
                           })}
                         </div>
-                        <div className="mt-2 border-t border-plum-100 pt-2">
+                        <div className="mt-2 space-y-1 border-t border-plum-100 pt-2">
+                          {canEditStoreName && (
+                            <button
+                              type="button"
+                              onClick={openRenameModal}
+                              className="flex w-full items-center gap-1.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-plum-50"
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-plum-600" />
+                              Edit store name
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -310,8 +374,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
                 className={({ isActive }) =>
                   `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition ${
                     isActive
-                      ? 'bg-plum-700 text-white shadow-sm'
-                      : 'text-slate-600 hover:bg-plum-50 hover:text-plum-900'
+                      ? 'bg-plum-800 text-honey-300 shadow-sm'
+                      : 'text-slate-600 hover:bg-plum-100 hover:text-plum-900'
                   }`
                 }
               >
@@ -336,8 +400,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
               className={({ isActive }) =>
                 `flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition ${
                   isActive
-                    ? 'bg-plum-50 text-plum-800'
-                    : 'text-slate-500 hover:text-plum-700'
+                    ? 'bg-honey-100 text-plum-950'
+                    : 'text-slate-500 hover:text-plum-900'
                 }`
               }
             >
@@ -347,6 +411,43 @@ export function AppLayout({ children }: { children: ReactNode }) {
           ))}
         </div>
       </nav>
+
+      <Modal
+        open={renameOpen}
+        onClose={() => setRenameOpen(false)}
+        title="Edit Store Name"
+        subtitle="Update your stall or store display name everywhere in the app."
+        maxWidth="max-w-sm"
+      >
+        <form onSubmit={handleRenameSubmit} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Store Name *</label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              placeholder="e.g. POPSPOT - MG Road Stall"
+              className="w-full rounded-xl border border-plum-200 px-3.5 py-2.5 text-sm outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200"
+            />
+          </div>
+          {renameError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              {renameError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" type="button" onClick={() => setRenameOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={renameSaving}>
+              Save Name
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   )
 }
