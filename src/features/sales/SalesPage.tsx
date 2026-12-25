@@ -64,7 +64,7 @@ export function SalesPage() {
   const canVoid = isAdmin
 
   const [tab, setTab] = useState<SalesTab>('sales')
-  const [dateRange, setDateRange] = useState<'today' | '7d' | 'all'>('today')
+  const [dateRange, setDateRange] = useState<'today' | 'yesterday' | '7d' | 'all'>('today')
   const [paymentFilter, setPaymentFilter] = useState<'All' | PaymentMethod>('All')
   const [topSortBy, setTopSortBy] = useState<'units' | 'revenue'>('units')
   const [voidTarget, setVoidTarget] = useState<SaleRecord | null>(null)
@@ -105,17 +105,31 @@ export function SalesPage() {
     }
   }, [storeId, queryClient])
 
-  const filteredByDate = useMemo(() => {
+  const { filteredByDate, yesterdayCompletedCount, weekCompletedCount } = useMemo(() => {
     const now = new Date()
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000
     const sevenDaysAgo = startOfToday - 6 * 24 * 60 * 60 * 1000
 
-    return sales.filter((sale) => {
+    let yCount = 0
+    let wCount = 0
+    const matched = sales.filter((sale) => {
       const ts = new Date(sale.createdAt).getTime()
+      if (sale.status === 'Completed') {
+        if (ts >= startOfYesterday && ts < startOfToday) yCount += 1
+        if (ts >= sevenDaysAgo) wCount += 1
+      }
       if (dateRange === 'today' && ts < startOfToday) return false
+      if (dateRange === 'yesterday' && (ts < startOfYesterday || ts >= startOfToday)) return false
       if (dateRange === '7d' && ts < sevenDaysAgo) return false
       return true
     })
+
+    return {
+      filteredByDate: matched,
+      yesterdayCompletedCount: yCount,
+      weekCompletedCount: wCount
+    }
   }, [sales, dateRange])
 
   const breakdown = useMemo(() => computeSalesBreakdown(filteredByDate), [filteredByDate])
@@ -210,17 +224,18 @@ export function SalesPage() {
 
       {/* Period & Payment Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-xl border border-plum-100 bg-white p-1 shadow-sm">
+        <div className="no-scrollbar inline-flex max-w-full overflow-x-auto rounded-xl border border-plum-100 bg-white p-1 shadow-sm">
           {[
             { id: 'today', label: 'Today' },
-            { id: '7d', label: 'Last 7 Days' },
-            { id: 'all', label: 'Recent All' }
+            { id: 'yesterday', label: 'Yesterday' },
+            { id: '7d', label: '7 Days' },
+            { id: 'all', label: 'All' }
           ].map((opt) => (
             <button
               key={opt.id}
               type="button"
               onClick={() => setDateRange(opt.id as typeof dateRange)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                 dateRange === opt.id
                   ? 'bg-plum-700 text-white'
                   : 'text-slate-600 hover:bg-plum-50'
@@ -311,28 +326,28 @@ export function SalesPage() {
             </Card>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            <Card className="p-3 sm:p-3.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
-                <Banknote className="h-3.5 w-3.5 text-emerald-600 sm:h-4 sm:w-4" />
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <Card className="p-3.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                <Banknote className="h-4 w-4 text-emerald-600" />
                 Cash Total
               </div>
-              <div className="mt-1 text-base font-extrabold text-slate-900 sm:text-lg">
+              <div className="mt-1 text-lg font-extrabold text-slate-900">
                 {formatMoney(breakdown.cashRevenuePaise, currency)}
               </div>
             </Card>
-            <Card className="p-3 sm:p-3.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
-                <Smartphone className="h-3.5 w-3.5 text-plum-600 sm:h-4 sm:w-4" />
+            <Card className="p-3.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                <Smartphone className="h-4 w-4 text-plum-600" />
                 UPI Total
               </div>
-              <div className="mt-1 text-base font-extrabold text-slate-900 sm:text-lg">
+              <div className="mt-1 text-lg font-extrabold text-slate-900">
                 {formatMoney(breakdown.upiRevenuePaise, currency)}
               </div>
             </Card>
-            <Card className="p-3 sm:p-3.5">
-              <div className="text-[11px] font-semibold text-slate-500 sm:text-xs">Items Sold</div>
-              <div className="mt-1 text-base font-extrabold text-slate-900 sm:text-lg">
+            <Card className="col-span-2 p-3.5 sm:col-span-1">
+              <div className="text-xs font-semibold text-slate-500">Items Sold</div>
+              <div className="mt-1 text-lg font-extrabold text-slate-900">
                 {breakdown.totalUnitsSold}
               </div>
             </Card>
@@ -441,8 +456,27 @@ export function SalesPage() {
         completedSales.length === 0 ? (
           <EmptyState
             icon={<ReceiptIndianRupee className="h-7 w-7" />}
-            title="No completed sales in this range"
-            description="Recorded Cash and UPI stall sales will appear here automatically. Voided sales are listed separately in the Voided tab."
+            title={
+              dateRange === 'today'
+                ? 'No sales recorded today yet'
+                : 'No completed sales in this range'
+            }
+            description={
+              dateRange === 'today' && yesterdayCompletedCount > 0
+                ? `It's a new day! You have ${yesterdayCompletedCount} completed sale${yesterdayCompletedCount === 1 ? '' : 's'} from yesterday.`
+                : 'Recorded Cash and UPI stall sales will appear here automatically. Voided sales are listed separately in the Voided tab.'
+            }
+            action={
+              dateRange === 'today' && yesterdayCompletedCount > 0 ? (
+                <Button variant="secondary" size="sm" onClick={() => setDateRange('yesterday')}>
+                  View Yesterday&apos;s Sales ({yesterdayCompletedCount})
+                </Button>
+              ) : dateRange === 'today' && weekCompletedCount > 0 ? (
+                <Button variant="secondary" size="sm" onClick={() => setDateRange('7d')}>
+                  View Last 7 Days ({weekCompletedCount})
+                </Button>
+              ) : undefined
+            }
           />
         ) : (
           <div className="space-y-3">

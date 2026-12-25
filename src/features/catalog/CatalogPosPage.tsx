@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Eye,
   ImageOff,
+  LayoutGrid,
+  List,
   Minus,
   PackagePlus,
   Plus,
@@ -37,6 +39,13 @@ export function CatalogPosPage() {
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low'>('all')
+  const [mobileView, setMobileView] = useState<'list' | 'grid'>(() => {
+    try {
+      return localStorage.getItem('pb_catalog_mobile_view') === 'grid' ? 'grid' : 'list'
+    } catch {
+      return 'list'
+    }
+  })
   const [cartQuantities, setCartQuantities] = useState<Record<string, number>>({})
   const [checkoutOpen, setCheckoutOpen] = useState(false)
   const [inspectItem, setInspectItem] = useState<CatalogItem | null>(null)
@@ -257,7 +266,7 @@ export function CatalogPosPage() {
 
       {/* Search & Filter Bar */}
       <Card className="p-3 sm:p-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -265,42 +274,82 @@ export function CatalogPosPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search item name, category, or notes..."
-              className="w-full rounded-xl border border-plum-200 bg-plum-50/40 py-2.5 pl-10 pr-4 text-sm outline-none transition focus:border-plum-500 focus:bg-white focus:ring-2 focus:ring-plum-200"
+              className="w-full rounded-xl border border-plum-200 bg-plum-50/40 py-2.5 pl-10 pr-4 text-base outline-none transition focus:border-plum-500 focus:bg-white focus:ring-2 focus:ring-plum-200 sm:text-sm"
             />
           </div>
-          <div className="flex gap-1.5">
-            {[
-              { id: 'all', label: 'All Items' },
-              { id: 'in_stock', label: 'In Stock' },
-              { id: 'low', label: 'Low Stock' }
-            ].map((tab) => (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex gap-1.5">
+              {[
+                { id: 'all', label: 'All Items' },
+                { id: 'in_stock', label: 'In Stock' },
+                { id: 'low', label: 'Low Stock' }
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStockFilter(tab.id as typeof stockFilter)}
+                  className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                    stockFilter === tab.id
+                      ? 'bg-plum-700 text-white'
+                      : 'bg-plum-50 text-slate-600 hover:bg-plum-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex shrink-0 rounded-xl border border-plum-200 bg-plum-50 p-0.5 sm:hidden">
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setStockFilter(tab.id as typeof stockFilter)}
-                className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                  stockFilter === tab.id
-                    ? 'bg-plum-700 text-white'
-                    : 'bg-plum-50 text-slate-600 hover:bg-plum-100'
+                onClick={() => {
+                  setMobileView('list')
+                  try {
+                    localStorage.setItem('pb_catalog_mobile_view', 'list')
+                  } catch {
+                    // ignore
+                  }
+                }}
+                aria-label="Large card view"
+                title="Large card view"
+                className={`rounded-lg p-1.5 transition ${
+                  mobileView === 'list' ? 'bg-plum-800 text-honey-300 shadow-sm' : 'text-slate-500'
                 }`}
               >
-                {tab.label}
+                <List className="h-4 w-4" />
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileView('grid')
+                  try {
+                    localStorage.setItem('pb_catalog_mobile_view', 'grid')
+                  } catch {
+                    // ignore
+                  }
+                }}
+                aria-label="Grid view"
+                title="Grid view"
+                className={`rounded-lg p-1.5 transition ${
+                  mobileView === 'grid' ? 'bg-plum-800 text-honey-300 shadow-sm' : 'text-slate-500'
+                }`}
+              >
+                <LayoutGrid className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </div>
 
         {(categories.length > 1 || canEditCategories) && (
-          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="no-scrollbar mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {categories.map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setSelectedCategory(cat)}
-                className={`shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
                   selectedCategory === cat
-                    ? 'border-plum-700 bg-plum-100 text-plum-900'
-                    : 'border-plum-100 bg-white text-slate-600 hover:bg-plum-50'
+                    ? 'border-plum-800 bg-plum-800 text-honey-300'
+                    : 'border-plum-200 bg-white text-slate-700 hover:bg-plum-50'
                 }`}
               >
                 {cat}
@@ -310,10 +359,10 @@ export function CatalogPosPage() {
               <button
                 type="button"
                 onClick={() => setCategoryModalOpen(true)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-plum-300 bg-plum-50/70 px-3 py-1 text-xs font-bold text-plum-800 transition hover:bg-plum-100"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-plum-300 bg-plum-50/70 px-3 py-1.5 text-xs font-bold text-plum-800 transition hover:bg-plum-100"
               >
                 <SlidersHorizontal className="h-3 w-3" />
-                Customize Categories
+                Categories
               </button>
             )}
           </div>
@@ -354,23 +403,38 @@ export function CatalogPosPage() {
           }
         />
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+        <div
+          className={
+            mobileView === 'list'
+              ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4'
+              : 'grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4'
+          }
+        >
           {filteredItems.map((item) => {
             const qtyInCart = cartQuantities[item.id] ?? 0
             const stockStatus = getStockStatus(item)
             const outOfStock = item.quantity <= 0
+            const isMobileList = mobileView === 'list'
 
             return (
               <div
                 key={item.id}
-                className={`group flex flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition ${
+                className={`group flex overflow-hidden rounded-2xl border bg-white shadow-sm transition ${
+                  isMobileList ? 'flex-row sm:flex-col' : 'flex-col'
+                } ${
                   qtyInCart > 0
-                    ? 'border-plum-600 ring-2 ring-plum-500/20'
-                    : 'border-plum-100 hover:border-plum-300'
+                    ? 'border-plum-800 ring-2 ring-honey-400/60'
+                    : 'border-plum-200 hover:border-plum-400'
                 } ${outOfStock ? 'opacity-75' : ''}`}
               >
                 {/* Product Photo Area */}
-                <div className="relative aspect-square w-full overflow-hidden bg-plum-50">
+                <div
+                  className={`relative shrink-0 overflow-hidden bg-plum-50 ${
+                    isMobileList
+                      ? 'h-32 w-32 sm:aspect-square sm:h-auto sm:w-full'
+                      : 'aspect-square w-full'
+                  }`}
+                >
                   <button
                     type="button"
                     disabled={outOfStock}
@@ -408,67 +472,77 @@ export function CatalogPosPage() {
                       setInspectQty(Math.max(1, qtyInCart || 1))
                     }}
                     title="View large photo & price"
-                    className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-white/90 text-slate-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-plum-700"
+                    className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-white/95 text-slate-800 shadow-sm backdrop-blur transition hover:bg-white hover:text-plum-950"
                   >
                     <Eye className="h-4 w-4" />
                   </button>
 
                   {/* In-Cart Count Badge */}
                   {qtyInCart > 0 && (
-                    <div className="pointer-events-none absolute bottom-2 right-2 rounded-full bg-plum-700 px-2.5 py-0.5 text-xs font-extrabold text-white shadow">
+                    <div className="pointer-events-none absolute bottom-2 right-2 rounded-full bg-plum-900 px-2.5 py-0.5 text-xs font-extrabold text-honey-300 shadow">
                       ×{qtyInCart}
                     </div>
                   )}
                 </div>
 
                 {/* Item Name, Big Price & Stepper */}
-                <div className="flex flex-1 flex-col justify-between p-3">
+                <div className="flex min-w-0 flex-1 flex-col justify-between p-3.5 sm:p-3">
                   <div>
-                    <div className="text-[11px] font-semibold uppercase tracking-wide text-plum-600">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-honey-700">
                       {item.category}
                     </div>
-                    <h3 className="mt-0.5 line-clamp-2 text-sm font-bold leading-snug text-slate-900">
+                    <h3
+                      className={`mt-0.5 line-clamp-2 font-extrabold leading-snug text-slate-900 ${
+                        isMobileList ? 'text-base sm:text-sm' : 'text-sm'
+                      }`}
+                    >
                       {item.name}
                     </h3>
                   </div>
 
-                  <div className="mt-2.5 space-y-2">
-                    <div className="text-lg font-extrabold tracking-tight text-plum-950">
+                  <div className={`mt-2 space-y-2 ${isMobileList ? 'flex items-end justify-between gap-2 space-y-0 sm:block sm:space-y-2' : ''}`}>
+                    <div
+                      className={`font-black tracking-tight text-plum-950 ${
+                        isMobileList ? 'text-xl sm:text-lg' : 'text-lg'
+                      }`}
+                    >
                       {formatMoney(item.pricePaise, currency)}
                     </div>
 
                     {outOfStock ? (
-                      <div className="rounded-xl bg-slate-100 py-1.5 text-center text-xs font-semibold text-slate-500">
+                      <div className="rounded-xl bg-slate-100 px-3 py-2 text-center text-xs font-semibold text-slate-500 sm:py-1.5">
                         Out of Stock
                       </div>
                     ) : qtyInCart === 0 ? (
                       <Button
-                        size="sm"
-                        className="w-full"
+                        size={isMobileList ? 'md' : 'sm'}
+                        className={isMobileList ? 'shrink-0 px-4 py-2 sm:w-full sm:py-1.5 sm:text-xs' : 'w-full'}
                         onClick={() => setItemQty(item, 1)}
                       >
-                        <Plus className="h-3.5 w-3.5" />
-                        Select to Sell
+                        <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                        Add
                       </Button>
                     ) : (
-                      <div className="flex items-center justify-between rounded-xl border border-plum-200 bg-plum-50 p-1">
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-plum-300 bg-plum-50 p-1">
                         <button
                           type="button"
                           onClick={() => setItemQty(item, qtyInCart - 1)}
                           aria-label={`Decrease ${item.name}`}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-plum-800 shadow-sm hover:bg-plum-100"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-plum-900 shadow-sm hover:bg-plum-100 sm:h-7 sm:w-7"
                         >
-                          <Minus className="h-3.5 w-3.5" />
+                          <Minus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                         </button>
-                        <span className="text-sm font-extrabold text-plum-950">{qtyInCart}</span>
+                        <span className="min-w-[1.5rem] text-center text-base font-extrabold text-plum-950 sm:text-sm">
+                          {qtyInCart}
+                        </span>
                         <button
                           type="button"
                           disabled={qtyInCart >= item.quantity}
                           onClick={() => setItemQty(item, qtyInCart + 1)}
                           aria-label={`Increase ${item.name}`}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg bg-plum-700 text-white shadow-sm hover:bg-plum-800 disabled:opacity-40"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-plum-900 text-honey-300 shadow-sm hover:bg-plum-800 disabled:opacity-40 sm:h-7 sm:w-7"
                         >
-                          <Plus className="h-3.5 w-3.5" />
+                          <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                         </button>
                       </div>
                     )}

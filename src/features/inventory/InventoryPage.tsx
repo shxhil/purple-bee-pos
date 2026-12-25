@@ -469,7 +469,7 @@ export function InventoryPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search items by name or category..."
-              className="w-full rounded-xl border border-plum-200 bg-plum-50/40 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-plum-500 focus:bg-white"
+              className="w-full rounded-xl border border-plum-200 bg-plum-50/40 py-2.5 pl-10 pr-4 text-base outline-none focus:border-plum-500 focus:bg-white sm:text-sm"
             />
           </div>
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-600">
@@ -484,16 +484,16 @@ export function InventoryPage() {
         </div>
 
         {(availableCategories.length > 0 || canEdit) && (
-          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="no-scrollbar mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {['All', ...availableCategories].map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setSelectedCategory(cat)}
-                className={`shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
                   selectedCategory === cat
-                    ? 'border-plum-700 bg-plum-100 text-plum-900'
-                    : 'border-plum-100 bg-white text-slate-600 hover:bg-plum-50'
+                    ? 'border-plum-800 bg-plum-800 text-honey-300'
+                    : 'border-plum-200 bg-white text-slate-700 hover:bg-plum-50'
                 }`}
               >
                 {cat}
@@ -528,69 +528,73 @@ export function InventoryPage() {
             return (
               <Card
                 key={item.id}
-                className={`flex gap-3 p-3 sm:p-4 ${!item.isActive ? 'opacity-60' : ''}`}
+                className={`p-3.5 sm:p-4 ${!item.isActive ? 'opacity-60' : ''}`}
               >
-                <div className="h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-plum-50">
-                  {item.imageUrl ? (
-                    <img
-                      src={item.imageUrl}
-                      alt={item.name}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-plum-300">
-                      <ImageOff className="h-7 w-7" />
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex min-w-0 flex-1 flex-col justify-between">
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-plum-600">
-                          {item.category}
-                        </div>
-                        <h3 className="truncate text-sm font-bold text-slate-900 sm:text-base">
-                          {item.name}
-                        </h3>
+                <div className="flex gap-3.5">
+                  <div className="h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-plum-50 sm:h-28 sm:w-28">
+                    {item.imageUrl ? (
+                      <img
+                        src={item.imageUrl}
+                        alt={item.name}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-plum-300">
+                        <ImageOff className="h-7 w-7" />
                       </div>
-                      <div className="shrink-0 text-base font-extrabold text-plum-950">
-                        {formatMoney(item.pricePaise, currency)}
-                      </div>
-                    </div>
-
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      {!item.isActive && <Badge tone="neutral">Archived</Badge>}
-                      {st === 'out' && <Badge tone="red">Out of stock (0)</Badge>}
-                      {st === 'low' && (
-                        <Badge tone="amber">
-                          <AlertTriangle className="h-3 w-3" />
-                          Low: {item.quantity} left
-                        </Badge>
-                      )}
-                      {st === 'ok' && <Badge tone="green">{item.quantity} in stock</Badge>}
-                      {isAdmin &&
-                        (item.costPaise !== null && item.costPaise !== undefined ? (
-                          <Badge tone={item.pricePaise - item.costPaise >= 0 ? 'plum' : 'red'}>
-                            Cost {formatMoney(item.costPaise, currency)} · Profit{' '}
-                            {formatMoney(item.pricePaise - item.costPaise, currency)}
-                          </Badge>
-                        ) : (
-                          <span className="text-[11px] font-medium text-slate-400">
-                            Cost not set
-                          </span>
-                        ))}
-                      {item.imageSizeBytes > 0 && (
-                        <span className="text-[11px] text-slate-400">
-                          {formatBytes(item.imageSizeBytes)}
-                        </span>
-                      )}
-                    </div>
+                    )}
                   </div>
 
-                  {canEdit && (
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-0 flex-1 flex-col justify-between">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold uppercase tracking-wide text-honey-700">
+                            {item.category}
+                          </div>
+                          <h3 className="line-clamp-2 text-base font-extrabold leading-snug text-slate-900">
+                            {item.name}
+                          </h3>
+                        </div>
+                        <div className="shrink-0 text-lg font-black text-plum-950">
+                          {formatMoney(item.pricePaise, currency)}
+                        </div>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {!item.isActive && <Badge tone="neutral">Archived</Badge>}
+                        {st === 'out' && <Badge tone="red">Out of stock (0)</Badge>}
+                        {st === 'low' && (
+                          <Badge tone="amber">
+                            <AlertTriangle className="h-3 w-3" />
+                            Low: {item.quantity} left
+                          </Badge>
+                        )}
+                        {st === 'ok' && <Badge tone="green">{item.quantity} in stock</Badge>}
+                        {isAdmin &&
+                          (item.costPaise !== null && item.costPaise !== undefined ? (
+                            <Badge tone={item.pricePaise - item.costPaise >= 0 ? 'plum' : 'red'}>
+                              Cost {formatMoney(item.costPaise, currency)} · Profit{' '}
+                              {formatMoney(item.pricePaise - item.costPaise, currency)}
+                            </Badge>
+                          ) : (
+                            <span className="text-[11px] font-medium text-slate-400">
+                              Cost not set
+                            </span>
+                          ))}
+                        {item.imageSizeBytes > 0 && (
+                          <span className="text-[11px] text-slate-400">
+                            {formatBytes(item.imageSizeBytes)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {canEdit && (
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-plum-100 pt-3">
+                    <div className="flex items-center gap-2">
                       <Button
                         size="sm"
                         variant="secondary"
@@ -607,11 +611,13 @@ export function InventoryPage() {
                         <Edit3 className="h-3.5 w-3.5" />
                         Edit
                       </Button>
+                    </div>
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => archiveMutation.mutate(item)}
                         title={item.isActive ? 'Archive item' : 'Restore item'}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-plum-50 hover:text-plum-700"
+                        className="rounded-lg p-2 text-slate-500 hover:bg-plum-100 hover:text-plum-900"
                       >
                         <Archive className="h-4 w-4" />
                       </button>
@@ -620,14 +626,14 @@ export function InventoryPage() {
                           type="button"
                           onClick={() => setDeleteTarget(item)}
                           title="Delete item"
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          className="rounded-lg p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
                       )}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </Card>
             )
           })}

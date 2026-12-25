@@ -147,44 +147,39 @@ export function AppLayout({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen bg-plum-50/40 text-slate-900">
+    <div className="min-h-screen overflow-x-clip bg-plum-50/40 text-slate-900">
       {/* Top Header */}
       <header className="sticky top-0 z-30 border-b-2 border-honey-400 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2.5 px-3.5 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <img
               src="/popspot-logo.png"
               alt="POPSPOT"
               className="h-10 w-10 shrink-0 rounded-xl border border-plum-900 bg-black object-contain shadow-sm"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-sm font-extrabold tracking-tight text-plum-950 sm:text-base">
-                  {activeStore?.name || 'POPSPOT'}
-                </span>
-                {canEditStoreName && (
-                  <button
-                    type="button"
-                    onClick={openRenameModal}
-                    title="Edit store name"
-                    aria-label="Edit store name"
-                    className="rounded-md p-1 text-plum-500 transition hover:bg-plum-100 hover:text-plum-800"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-              {activeStore && (
-                <div className="relative">
+              {activeStore ? (
+                <div className="relative flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => setStoreMenuOpen((prev) => !prev)}
-                    className="inline-flex max-w-[200px] items-center gap-1 rounded-lg bg-plum-50 px-2 py-0.5 text-xs font-semibold text-plum-800 transition hover:bg-plum-100 sm:max-w-xs"
+                    className="inline-flex max-w-[200px] items-center gap-1.5 rounded-xl bg-plum-50 px-2.5 py-1.5 text-left text-sm font-extrabold tracking-tight text-plum-950 transition hover:bg-plum-100 sm:max-w-xs sm:text-base"
                   >
-                    <StoreIcon className="h-3.5 w-3.5 shrink-0 text-plum-600" />
+                    <StoreIcon className="h-4 w-4 shrink-0 text-plum-700" />
                     <span className="truncate">{activeStore.name}</span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-plum-500" />
+                    <ChevronDown className="h-4 w-4 shrink-0 text-plum-500" />
                   </button>
+                  {canEditStoreName && (
+                    <button
+                      type="button"
+                      onClick={openRenameModal}
+                      title="Edit store name"
+                      aria-label="Edit store name"
+                      className="shrink-0 rounded-lg p-1.5 text-plum-500 transition hover:bg-plum-100 hover:text-plum-800"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                  )}
 
                   {storeMenuOpen && (
                     <>
@@ -264,6 +259,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
                     </>
                   )}
                 </div>
+              ) : (
+                <span className="truncate text-base font-extrabold tracking-tight text-plum-950">
+                  POPSPOT
+                </span>
               )}
             </div>
           </div>
