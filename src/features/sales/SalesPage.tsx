@@ -5,7 +5,10 @@ import {
   Ban,
   Banknote,
   Download,
+  Fuel,
+  HandCoins,
   Pencil,
+  Plus,
   ReceiptIndianRupee,
   RotateCcw,
   Smartphone,
@@ -17,13 +20,17 @@ import {
 import { useAuth } from '../../app/AuthContext'
 import {
   fetchStockMovements,
+  fetchStoreCostSettlements,
+  fetchStoreExpenses,
   fetchStoreItems,
   fetchStoreSales,
   voidSale
 } from '../../lib/posService'
 import { supabase } from '../../lib/supabase'
 import {
+  buildExpensesCsv,
   buildSalesCsv,
+  buildSettlementsCsv,
   buildTopSellingCsv,
   computeSaleSubtotalPaise,
   computeSalesBreakdown,
@@ -31,7 +38,12 @@ import {
   formatMoney,
   getSaleCostPaise
 } from '../../lib/validation'
-import type { PaymentMethod, SaleRecord } from '../../types/api'
+import type {
+  PaymentMethod,
+  SaleRecord,
+  StoreCostSettlement,
+  StoreExpense
+} from '../../types/api'
 import {
   Badge,
   Button,
@@ -41,8 +53,9 @@ import {
   PageLoader
 } from '../../components/ui/UiPrimitives'
 import { EditSaleModal } from './EditSaleModal'
+import { ExpenseModal, SettlementModal } from './ExpenseAndSettlementModals'
 
-type SalesTab = 'sales' | 'top' | 'voided' | 'movements'
+type SalesTab = 'sales' | 'top' | 'expenses' | 'settlements' | 'voided' | 'movements'
 
 const MOVEMENT_REASON_LABELS: Record<string, string> = {
   InitialStock: 'Initial Stock',
@@ -54,7 +67,7 @@ const MOVEMENT_REASON_LABELS: Record<string, string> = {
 }
 
 export function SalesPage() {
-  const { activeStore } = useAuth()
+  const { user, activeStore } = useAuth()
   const queryClient = useQueryClient()
 
   const storeId = activeStore?.id ?? ''
@@ -62,6 +75,10 @@ export function SalesPage() {
   const isAdmin = activeStore?.role === 'Owner' || activeStore?.role === 'Manager'
   const canEdit = isAdmin
   const canVoid = isAdmin
+  const actorName =
+    (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name.trim()) ||
+    user?.email?.split('@')[0] ||
+    'Owner'
 
   const [tab, setTab] = useState<SalesTab>('sales')
   const [dateRange, setDateRange] = useState<'today' | 'yesterday' | '7d' | 'all'>('today')
@@ -69,11 +86,27 @@ export function SalesPage() {
   const [topSortBy, setTopSortBy] = useState<'units' | 'revenue'>('units')
   const [voidTarget, setVoidTarget] = useState<SaleRecord | null>(null)
   const [editTarget, setEditTarget] = useState<SaleRecord | null>(null)
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false)
+  const [editingExpense, setEditingExpense] = useState<StoreExpense | null>(null)
+  const [settlementModalOpen, setSettlementModalOpen] = useState(false)
+  const [editingSettlement, setEditingSettlement] = useState<StoreCostSettlement | null>(null)
 
   const { data: sales = [], isLoading } = useQuery({
     queryKey: ['sales', storeId, isAdmin ? 'admin' : 'keeper'],
     queryFn: () => fetchStoreSales(storeId, 200, isAdmin),
     enabled: Boolean(storeId)
+  })
+
+  const { data: expenses = [] } = useQuery({
+    queryKey: ['expenses', storeId, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreExpenses(storeId, isAdmin),
+    enabled: Boolean(storeId && isAdmin)
+  })
+
+  const { data: settlements = [] } = useQuery({
+    queryKey: ['cost-settlements', storeId, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreCostSettlements(storeId, isAdmin),
+    enabled: Boolean(storeId && isAdmin)
   })
 
   const { data: catalogItems = [] } = useQuery({
@@ -105,11 +138,25 @@ export function SalesPage() {
     }
   }, [storeId, queryClient])
 
-  const { filteredByDate, yesterdayCompletedCount, weekCompletedCount } = useMemo(() => {
+  const {
+    filteredByDate,
+    filteredExpenses,
+    filteredSettlements,
+    yesterdayCompletedCount,
+    weekCompletedCount
+  } = useMemo(() => {
     const now = new Date()
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
     const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000
     const sevenDaysAgo = startOfToday - 6 * 24 * 60 * 60 * 1000
+
+    const inRange = (isoDate: string) => {
+      const ts = new Date(isoDate).getTime()
+      if (dateRange === 'today') return ts >= startOfToday
+      if (dateRange === 'yesterday') return ts >= startOfYesterday && ts < startOfToday
+      if (dateRange === '7d') return ts >= sevenDaysAgo
+      return true
+    }
 
     let yCount = 0
     let wCount = 0
@@ -119,20 +166,27 @@ export function SalesPage() {
         if (ts >= startOfYesterday && ts < startOfToday) yCount += 1
         if (ts >= sevenDaysAgo) wCount += 1
       }
-      if (dateRange === 'today' && ts < startOfToday) return false
-      if (dateRange === 'yesterday' && (ts < startOfYesterday || ts >= startOfToday)) return false
-      if (dateRange === '7d' && ts < sevenDaysAgo) return false
-      return true
+      return inRange(sale.createdAt)
     })
 
     return {
       filteredByDate: matched,
+      filteredExpenses: expenses.filter((exp) => inRange(exp.incurredAt)),
+      filteredSettlements: settlements.filter((settle) => inRange(settle.settledAt)),
       yesterdayCompletedCount: yCount,
       weekCompletedCount: wCount
     }
-  }, [sales, dateRange])
+  }, [sales, expenses, settlements, dateRange])
 
-  const breakdown = useMemo(() => computeSalesBreakdown(filteredByDate), [filteredByDate])
+  const breakdown = useMemo(
+    () => computeSalesBreakdown(filteredByDate, filteredExpenses, filteredSettlements),
+    [filteredByDate, filteredExpenses, filteredSettlements]
+  )
+
+  const overallBreakdown = useMemo(
+    () => computeSalesBreakdown(sales, expenses, settlements),
+    [sales, expenses, settlements]
+  )
 
   const filteredByPayment = useMemo(() => {
     if (paymentFilter === 'All') return filteredByDate
@@ -174,10 +228,25 @@ export function SalesPage() {
   const handleExportCsv = () => {
     const isTopTab = tab === 'top'
     const isVoidTab = tab === 'voided'
+    const isExpenseTab = tab === 'expenses'
+    const isSettlementTab = tab === 'settlements'
+
     const csv = isTopTab
       ? buildTopSellingCsv(topSellingItems, currency, isAdmin)
-      : buildSalesCsv(isVoidTab ? voidedSales : completedSales, currency, isAdmin)
-    const suffix = isTopTab ? 'top-selling' : isVoidTab ? 'voided-sales' : 'sales'
+      : isExpenseTab
+        ? buildExpensesCsv(filteredExpenses, currency)
+        : isSettlementTab
+          ? buildSettlementsCsv(filteredSettlements, currency)
+          : buildSalesCsv(isVoidTab ? voidedSales : completedSales, currency, isAdmin)
+    const suffix = isTopTab
+      ? 'top-selling'
+      : isExpenseTab
+        ? 'expenses'
+        : isSettlementTab
+          ? 'cost-settlements'
+          : isVoidTab
+            ? 'voided-sales'
+            : 'sales'
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -190,9 +259,13 @@ export function SalesPage() {
   const exportDisabled =
     tab === 'top'
       ? topSellingItems.length === 0
-      : tab === 'voided'
-        ? voidedSales.length === 0
-        : completedSales.length === 0
+      : tab === 'expenses'
+        ? filteredExpenses.length === 0
+        : tab === 'settlements'
+          ? filteredSettlements.length === 0
+          : tab === 'voided'
+            ? voidedSales.length === 0
+            : completedSales.length === 0
 
   if (isLoading) return <PageLoader label="Loading sales report..." />
 
@@ -201,23 +274,53 @@ export function SalesPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-xl font-extrabold text-slate-900 sm:text-2xl">
-            {isAdmin ? 'Sales, Cost & Profit' : 'Sales & Closing Summary'}
+            {isAdmin ? 'Sales, Cost, Expenses & Profit' : 'Sales & Closing Summary'}
           </h1>
           <p className="text-xs text-slate-500 sm:text-sm">
             {isAdmin
-              ? 'Editable receipts, bargain discounts, top-selling items, and separate voided sales for '
+              ? 'Track sales, product cost settlements, manual fuel/other charges, and net profit for '
               : 'Cash vs UPI breakdown, top-selling items, and sale history for '}
             <strong className="text-slate-700">{activeStore?.name}</strong>.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {isAdmin && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setEditingExpense(null)
+                  setExpenseModalOpen(true)
+                }}
+              >
+                <Fuel className="h-4 w-4 text-amber-700" />
+                + Expense
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setEditingSettlement(null)
+                  setSettlementModalOpen(true)
+                }}
+              >
+                <HandCoins className="h-4 w-4 text-emerald-700" />
+                Settle Cost
+              </Button>
+            </>
+          )}
           <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={exportDisabled}>
             <Download className="h-4 w-4 text-plum-700" />
             {tab === 'top'
-              ? 'Export Ranking CSV'
-              : tab === 'voided'
-                ? 'Export Voided CSV'
-                : 'Export Sales CSV'}
+              ? 'Export Ranking'
+              : tab === 'expenses'
+                ? 'Export Expenses'
+                : tab === 'settlements'
+                  ? 'Export Settled'
+                  : tab === 'voided'
+                    ? 'Export Voided'
+                    : 'Export Sales'}
           </Button>
         </div>
       </div>
@@ -264,10 +367,10 @@ export function SalesPage() {
         </div>
       </div>
 
-      {/* Revenue, Cost & Profit KPIs */}
+      {/* Revenue, Product Cost & Pending Settlement, Manual Expenses, and Net Profit KPIs */}
       {isAdmin ? (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <Card className="border-2 border-honey-400 bg-gradient-to-br from-plum-900 to-plum-950 p-4 text-white">
               <div className="text-xs font-semibold text-honey-300">Total Sales</div>
               <div className="mt-1 text-2xl font-extrabold">
@@ -282,17 +385,90 @@ export function SalesPage() {
             </Card>
 
             <Card className="border-amber-200/80 bg-amber-50/40 p-4">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
-                <Wallet className="h-4 w-4 text-amber-700" />
-                Total Cost
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+                  <Wallet className="h-4 w-4 text-amber-700" />
+                  Product Cost
+                </div>
+                {breakdown.totalCostPaise > 0 || breakdown.totalSettledCostPaise > 0 ? (
+                  breakdown.overSettledCostPaise > 0 ? (
+                    <Badge tone="green">
+                      Advance +{formatMoney(breakdown.overSettledCostPaise, currency)}
+                    </Badge>
+                  ) : breakdown.pendingCostToSettlePaise === 0 ? (
+                    <Badge tone="green">Settled</Badge>
+                  ) : (
+                    <Badge tone="amber">
+                      Pending {formatMoney(breakdown.pendingCostToSettlePaise, currency)}
+                    </Badge>
+                  )
+                ) : null}
               </div>
               <div className="mt-1 text-2xl font-extrabold text-slate-900">
                 {formatMoney(breakdown.totalCostPaise, currency)}
               </div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                Settled:{' '}
+                <strong className="text-emerald-700">
+                  {formatMoney(breakdown.totalSettledCostPaise, currency)}
+                </strong>{' '}
+                · Pending to give:{' '}
+                <strong className="text-amber-800">
+                  {formatMoney(breakdown.pendingCostToSettlePaise, currency)}
+                </strong>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSettlement(null)
+                    setSettlementModalOpen(true)
+                  }}
+                  className="text-[11px] font-bold text-plum-700 hover:underline"
+                >
+                  {breakdown.totalSettledCostPaise > 0
+                    ? '+ Add / Edit Settled Cost'
+                    : '+ Enter Settled Amount'}
+                </button>
+                {dateRange !== 'all' &&
+                  overallBreakdown.pendingCostToSettlePaise !==
+                    breakdown.pendingCostToSettlePaise && (
+                    <span className="text-[10px] font-medium text-slate-500">
+                      All-time pending: {formatMoney(overallBreakdown.pendingCostToSettlePaise, currency)}
+                    </span>
+                  )}
+              </div>
+            </Card>
+
+            <Card className="border-orange-200/80 bg-orange-50/40 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-950">
+                  <Fuel className="h-4 w-4 text-orange-700" />
+                  Manual Expenses
+                </div>
+                {breakdown.expenseCount > 0 && (
+                  <Badge tone="neutral">
+                    {breakdown.expenseCount} entry{breakdown.expenseCount === 1 ? '' : ' entries'}
+                  </Badge>
+                )}
+              </div>
+              <div className="mt-1 text-2xl font-extrabold text-slate-900">
+                {formatMoney(breakdown.totalExpensePaise, currency)}
+              </div>
               <div className="mt-1 text-[11px] text-slate-500">
-                {breakdown.uncostedUnitsSold > 0
-                  ? `${breakdown.uncostedUnitsSold} sold unit(s) missing cost`
-                  : 'Total cost of goods sold'}
+                Fuel charge, transport, rent &amp; other charges
+              </div>
+              <div className="mt-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingExpense(null)
+                    setExpenseModalOpen(true)
+                  }}
+                  className="text-[11px] font-bold text-plum-700 hover:underline"
+                >
+                  + Add Fuel / Other Expense
+                </button>
               </div>
             </Card>
 
@@ -320,8 +496,16 @@ export function SalesPage() {
               </div>
               <div className="mt-1 text-[11px] font-medium text-slate-600">
                 {breakdown.totalRevenuePaise > 0
-                  ? `${breakdown.profitMarginPercent.toFixed(1)}% margin on sales`
-                  : 'No completed sales in range'}
+                  ? `${breakdown.profitMarginPercent.toFixed(1)}% net margin`
+                  : breakdown.totalExpensePaise > 0
+                    ? 'After recorded expenses'
+                    : 'No completed sales in range'}
+                {breakdown.totalExpensePaise > 0 && breakdown.totalRevenuePaise > 0
+                  ? ` · Gross ${formatMoney(breakdown.grossProfitPaise, currency)} − ${formatMoney(
+                      breakdown.totalExpensePaise,
+                      currency
+                    )} exp`
+                  : ''}
               </div>
             </Card>
           </div>
@@ -421,6 +605,36 @@ export function SalesPage() {
           <Trophy className="h-4 w-4" />
           Top Selling ({topSellingItems.length})
         </button>
+
+        {isAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setTab('expenses')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                tab === 'expenses'
+                  ? 'bg-plum-700 text-white'
+                  : 'bg-white text-slate-600 hover:bg-plum-50'
+              }`}
+            >
+              <Fuel className="h-4 w-4" />
+              Expenses ({filteredExpenses.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTab('settlements')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                tab === 'settlements'
+                  ? 'bg-plum-700 text-white'
+                  : 'bg-white text-slate-600 hover:bg-plum-50'
+              }`}
+            >
+              <HandCoins className="h-4 w-4" />
+              Cost Settled ({filteredSettlements.length})
+            </button>
+          </>
+        )}
 
         <button
           type="button"
@@ -684,6 +898,208 @@ export function SalesPage() {
             </Card>
           )}
         </div>
+      ) : tab === 'expenses' && isAdmin ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-orange-200 bg-orange-50/60 px-4 py-3">
+            <div>
+              <div className="text-xs font-bold text-orange-950">
+                Manual Stall Expenses ({dateRange === 'all' ? 'All Time' : dateRange})
+              </div>
+              <p className="text-xs text-slate-600">
+                Total deducted from Net Profit:{' '}
+                <strong className="text-slate-900">
+                  {formatMoney(breakdown.totalExpensePaise, currency)}
+                </strong>
+              </p>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingExpense(null)
+                setExpenseModalOpen(true)
+              }}
+            >
+              <Plus className="h-4 w-4" />
+              Add Expense
+            </Button>
+          </div>
+
+          {filteredExpenses.length === 0 ? (
+            <EmptyState
+              icon={<Fuel className="h-7 w-7" />}
+              title="No expenses in this range"
+              description="Log fuel charges, packaging, stall rent, transport, or any other manual cost to calculate true net profit."
+              action={
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setEditingExpense(null)
+                    setExpenseModalOpen(true)
+                  }}
+                >
+                  <Plus className="h-4 w-4" />
+                  Add First Expense
+                </Button>
+              }
+            />
+          ) : (
+            <Card className="divide-y divide-plum-100 overflow-hidden">
+              {filteredExpenses.map((exp) => (
+                <div
+                  key={exp.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">{exp.title}</span>
+                      <Badge tone="amber">{exp.category}</Badge>
+                      <Badge tone="neutral">{exp.paymentMethod}</Badge>
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-500">
+                      {new Date(exp.incurredAt).toLocaleString('en-IN', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short'
+                      })}{' '}
+                      · By {exp.createdByName}
+                    </div>
+                    {exp.note && (
+                      <p className="mt-1 text-xs italic text-slate-500">Note: {exp.note}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <span className="text-base font-extrabold text-rose-700">
+                      -{formatMoney(exp.amountPaise, currency)}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setEditingExpense(exp)
+                        setExpenseModalOpen(true)
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5 text-plum-700" />
+                      Edit
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </Card>
+          )}
+        </div>
+      ) : tab === 'settlements' && isAdmin ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-plum-200 bg-plum-50/70 p-4">
+            <div className="space-y-1">
+              <div className="text-xs font-extrabold uppercase tracking-wide text-plum-900">
+                Cost Settlement Tracker ({dateRange === 'all' ? 'All Time' : dateRange})
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                <span>
+                  Product Cost:{' '}
+                  <strong className="text-slate-900">
+                    {formatMoney(breakdown.totalCostPaise, currency)}
+                  </strong>
+                </span>
+                <span>
+                  Settled:{' '}
+                  <strong className="text-emerald-700">
+                    {formatMoney(breakdown.totalSettledCostPaise, currency)}
+                  </strong>
+                </span>
+                <span>
+                  Pending to Give:{' '}
+                  <strong className="text-amber-800">
+                    {formatMoney(breakdown.pendingCostToSettlePaise, currency)}
+                  </strong>
+                </span>
+                {breakdown.overSettledCostPaise > 0 && (
+                  <span>
+                    Advance Settled:{' '}
+                    <strong className="text-emerald-700">
+                      +{formatMoney(breakdown.overSettledCostPaise, currency)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingSettlement(null)
+                setSettlementModalOpen(true)
+              }}
+            >
+              <HandCoins className="h-4 w-4" />
+              Record Settled Cost
+            </Button>
+          </div>
+
+          {filteredSettlements.length === 0 ? (
+            <EmptyState
+              icon={<HandCoins className="h-7 w-7" />}
+              title="No settled cost entries in this range"
+              description="Optional: record how much product cost you have paid/settled so you can see the pending cost still left to give."
+              action={
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setEditingSettlement(null)
+                    setSettlementModalOpen(true)
+                  }}
+                >
+                  <Plus className="h-4 w-4" />
+                  Enter Settled Amount
+                </Button>
+              }
+            />
+          ) : (
+            <Card className="divide-y divide-plum-100 overflow-hidden">
+              {filteredSettlements.map((st) => (
+                <div
+                  key={st.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">Cost Settlement</span>
+                      <Badge tone="green">{st.paymentMethod}</Badge>
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-500">
+                      {new Date(st.settledAt).toLocaleString('en-IN', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short'
+                      })}{' '}
+                      · By {st.createdByName}
+                    </div>
+                    {st.note && (
+                      <p className="mt-1 text-xs italic text-slate-500">Note: {st.note}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <span className="text-base font-extrabold text-emerald-700">
+                      {formatMoney(st.amountPaise, currency)}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setEditingSettlement(st)
+                        setSettlementModalOpen(true)
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5 text-plum-700" />
+                      Edit
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </Card>
+          )}
+        </div>
       ) : tab === 'voided' ? (
         voidedSales.length === 0 ? (
           <EmptyState
@@ -816,6 +1232,42 @@ export function SalesPage() {
         onClose={() => setEditTarget(null)}
         onRequestVoid={(sale) => setVoidTarget(sale)}
       />
+
+      {isAdmin && user && (
+        <>
+          <ExpenseModal
+            open={expenseModalOpen}
+            editingExpense={editingExpense}
+            storeId={storeId}
+            userId={user.id}
+            actorName={actorName}
+            currency={currency}
+            dateRange={dateRange}
+            onClose={() => {
+              setExpenseModalOpen(false)
+              setEditingExpense(null)
+            }}
+          />
+
+          <SettlementModal
+            open={settlementModalOpen}
+            editingSettlement={editingSettlement}
+            storeId={storeId}
+            userId={user.id}
+            actorName={actorName}
+            currency={currency}
+            dateRange={dateRange}
+            periodCostPaise={breakdown.totalCostPaise}
+            periodSettledPaise={breakdown.totalSettledCostPaise}
+            overallCostPaise={overallBreakdown.totalCostPaise}
+            overallSettledPaise={overallBreakdown.totalSettledCostPaise}
+            onClose={() => {
+              setSettlementModalOpen(false)
+              setEditingSettlement(null)
+            }}
+          />
+        </>
+      )}
 
       <ConfirmDialog
         open={Boolean(voidTarget)}

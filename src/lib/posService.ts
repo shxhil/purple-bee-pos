@@ -24,11 +24,14 @@ import {
 import { normalizeCategoryName } from './validation'
 import type {
   CatalogItem,
+  LedgerPaymentMethod,
   PaymentMethod,
   SaleRecord,
   StockMovement,
   Store,
   StoreCategory,
+  StoreCostSettlement,
+  StoreExpense,
   StoreMember,
   StoreRole
 } from '../types/api'
@@ -1087,4 +1090,244 @@ export async function syncStoreOfflineQueue(storeId: string): Promise<SyncQueueS
 
   activeSyncPromises.set(storeId, run)
   return run
+}
+
+function mapExpense(row: Record<string, unknown>): StoreExpense {
+  return {
+    id: String(row.id),
+    storeId: String(row.store_id),
+    category: String(row.category ?? 'Other'),
+    title: String(row.title ?? 'Expense'),
+    amountPaise: Number(row.amount_paise ?? 0),
+    paymentMethod: (row.payment_method as LedgerPaymentMethod) ?? 'Cash',
+    note: (row.note as string | null) ?? null,
+    incurredAt: String(row.incurred_at ?? row.created_at),
+    createdByName: String(row.created_by_name ?? 'Owner'),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at ?? row.created_at)
+  }
+}
+
+function mapSettlement(row: Record<string, unknown>): StoreCostSettlement {
+  return {
+    id: String(row.id),
+    storeId: String(row.store_id),
+    amountPaise: Number(row.amount_paise ?? 0),
+    paymentMethod: (row.payment_method as LedgerPaymentMethod) ?? 'Cash',
+    note: (row.note as string | null) ?? null,
+    settledAt: String(row.settled_at ?? row.created_at),
+    createdByName: String(row.created_by_name ?? 'Owner'),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at ?? row.created_at)
+  }
+}
+
+export async function fetchStoreExpenses(
+  storeId: string,
+  includeAdminData = false
+): Promise<StoreExpense[]> {
+  if (!storeId || !includeAdminData) return []
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return readStoreCache(storeId).expenses
+    }
+
+    const { data, error } = await supabase
+      .from('store_expenses')
+      .select(
+        'id, store_id, category, title, amount_paise, payment_method, note, incurred_at, created_by_name, created_at, updated_at'
+      )
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .order('incurred_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(200)
+
+    if (error) throw error
+    const mapped = (data ?? []).map((row) => mapExpense(row as Record<string, unknown>))
+    updateStoreCache(storeId, { expenses: mapped })
+    return mapped
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return readStoreCache(storeId).expenses
+    }
+    throw err
+  }
+}
+
+export async function createStoreExpense(input: {
+  storeId: string
+  userId: string
+  createdByName: string
+  category: string
+  title: string
+  amountPaise: number
+  paymentMethod: LedgerPaymentMethod
+  note?: string | null
+  incurredAt: string
+}): Promise<StoreExpense> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to record an expense.')
+  }
+  const { data, error } = await supabase
+    .from('store_expenses')
+    .insert({
+      store_id: input.storeId,
+      created_by_user_id: input.userId,
+      created_by_name: input.createdByName.trim() || 'Owner',
+      category: input.category.trim() || 'Other',
+      title: input.title.trim(),
+      amount_paise: input.amountPaise,
+      payment_method: input.paymentMethod,
+      note: input.note?.trim() || null,
+      incurred_at: input.incurredAt,
+      is_active: true
+    })
+    .select(
+      'id, store_id, category, title, amount_paise, payment_method, note, incurred_at, created_by_name, created_at, updated_at'
+    )
+    .single()
+
+  if (error) throw error
+  return mapExpense(data as Record<string, unknown>)
+}
+
+export async function updateStoreExpense(input: {
+  expenseId: string
+  category: string
+  title: string
+  amountPaise: number
+  paymentMethod: LedgerPaymentMethod
+  note?: string | null
+  incurredAt: string
+}): Promise<StoreExpense> {
+  const { data, error } = await supabase
+    .from('store_expenses')
+    .update({
+      category: input.category.trim() || 'Other',
+      title: input.title.trim(),
+      amount_paise: input.amountPaise,
+      payment_method: input.paymentMethod,
+      note: input.note?.trim() || null,
+      incurred_at: input.incurredAt,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', input.expenseId)
+    .select(
+      'id, store_id, category, title, amount_paise, payment_method, note, incurred_at, created_by_name, created_at, updated_at'
+    )
+    .single()
+
+  if (error) throw error
+  return mapExpense(data as Record<string, unknown>)
+}
+
+export async function archiveStoreExpense(expenseId: string): Promise<void> {
+  const { error } = await supabase
+    .from('store_expenses')
+    .update({ is_active: false, updated_at: new Date().toISOString() })
+    .eq('id', expenseId)
+
+  if (error) throw error
+}
+
+export async function fetchStoreCostSettlements(
+  storeId: string,
+  includeAdminData = false
+): Promise<StoreCostSettlement[]> {
+  if (!storeId || !includeAdminData) return []
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return readStoreCache(storeId).settlements
+    }
+
+    const { data, error } = await supabase
+      .from('store_cost_settlements')
+      .select(
+        'id, store_id, amount_paise, payment_method, note, settled_at, created_by_name, created_at, updated_at'
+      )
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .order('settled_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(200)
+
+    if (error) throw error
+    const mapped = (data ?? []).map((row) => mapSettlement(row as Record<string, unknown>))
+    updateStoreCache(storeId, { settlements: mapped })
+    return mapped
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return readStoreCache(storeId).settlements
+    }
+    throw err
+  }
+}
+
+export async function createStoreCostSettlement(input: {
+  storeId: string
+  userId: string
+  createdByName: string
+  amountPaise: number
+  paymentMethod: LedgerPaymentMethod
+  note?: string | null
+  settledAt: string
+}): Promise<StoreCostSettlement> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to record a cost settlement.')
+  }
+  const { data, error } = await supabase
+    .from('store_cost_settlements')
+    .insert({
+      store_id: input.storeId,
+      created_by_user_id: input.userId,
+      created_by_name: input.createdByName.trim() || 'Owner',
+      amount_paise: input.amountPaise,
+      payment_method: input.paymentMethod,
+      note: input.note?.trim() || null,
+      settled_at: input.settledAt,
+      is_active: true
+    })
+    .select(
+      'id, store_id, amount_paise, payment_method, note, settled_at, created_by_name, created_at, updated_at'
+    )
+    .single()
+
+  if (error) throw error
+  return mapSettlement(data as Record<string, unknown>)
+}
+
+export async function updateStoreCostSettlement(input: {
+  settlementId: string
+  amountPaise: number
+  paymentMethod: LedgerPaymentMethod
+  note?: string | null
+  settledAt: string
+}): Promise<StoreCostSettlement> {
+  const { data, error } = await supabase
+    .from('store_cost_settlements')
+    .update({
+      amount_paise: input.amountPaise,
+      payment_method: input.paymentMethod,
+      note: input.note?.trim() || null,
+      settled_at: input.settledAt,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', input.settlementId)
+    .select(
+      'id, store_id, amount_paise, payment_method, note, settled_at, created_by_name, created_at, updated_at'
+    )
+    .single()
+
+  if (error) throw error
+  return mapSettlement(data as Record<string, unknown>)
+}
+
+export async function archiveStoreCostSettlement(settlementId: string): Promise<void> {
+  const { error } = await supabase
+    .from('store_cost_settlements')
+    .update({ is_active: false, updated_at: new Date().toISOString() })
+    .eq('id', settlementId)
+
+  if (error) throw error
 }

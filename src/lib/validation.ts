@@ -4,6 +4,8 @@ import type {
   PaymentMethod,
   SaleRecord,
   StoreCategory,
+  StoreCostSettlement,
+  StoreExpense,
   TopSellingItem
 } from '../types/api'
 
@@ -214,16 +216,25 @@ export function computeSalesBreakdown(
   sales: Pick<
     SaleRecord,
     'status' | 'paymentMethod' | 'totalPaise' | 'discountPaise' | 'totalCostPaise' | 'totalItems' | 'items'
-  >[]
+  >[],
+  expenses: Pick<StoreExpense, 'amountPaise'>[] = [],
+  settlements: Pick<StoreCostSettlement, 'amountPaise'>[] = []
 ): {
   completedCount: number
   voidedCount: number
   totalRevenuePaise: number
   totalDiscountPaise: number
   totalCostPaise: number
+  grossProfitPaise: number
+  totalExpensePaise: number
+  expenseCount: number
   totalProfitPaise: number
   profitMarginPercent: number
   uncostedUnitsSold: number
+  totalSettledCostPaise: number
+  settlementCount: number
+  pendingCostToSettlePaise: number
+  overSettledCostPaise: number
   cashRevenuePaise: number
   upiRevenuePaise: number
   totalUnitsSold: number
@@ -254,8 +265,21 @@ export function computeSalesBreakdown(
     if (sale.paymentMethod === 'UPI') upiRevenuePaise += sale.totalPaise
   }
 
-  const totalProfitPaise = totalRevenuePaise - totalCostPaise
+  let totalExpensePaise = 0
+  for (const expense of expenses) {
+    totalExpensePaise += Math.max(0, expense.amountPaise)
+  }
+
+  let totalSettledCostPaise = 0
+  for (const settlement of settlements) {
+    totalSettledCostPaise += Math.max(0, settlement.amountPaise)
+  }
+
+  const grossProfitPaise = totalRevenuePaise - totalCostPaise
+  const totalProfitPaise = grossProfitPaise - totalExpensePaise
   const profitMarginPercent = totalRevenuePaise > 0 ? (totalProfitPaise / totalRevenuePaise) * 100 : 0
+  const pendingCostToSettlePaise = Math.max(0, totalCostPaise - totalSettledCostPaise)
+  const overSettledCostPaise = Math.max(0, totalSettledCostPaise - totalCostPaise)
 
   return {
     completedCount,
@@ -263,9 +287,16 @@ export function computeSalesBreakdown(
     totalRevenuePaise,
     totalDiscountPaise,
     totalCostPaise,
+    grossProfitPaise,
+    totalExpensePaise,
+    expenseCount: expenses.length,
     totalProfitPaise,
     profitMarginPercent,
     uncostedUnitsSold,
+    totalSettledCostPaise,
+    settlementCount: settlements.length,
+    pendingCostToSettlePaise,
+    overSettledCostPaise,
     cashRevenuePaise,
     upiRevenuePaise,
     totalUnitsSold
@@ -479,6 +510,73 @@ export function buildTopSellingCsv(
     }
     return cells.join(',')
   })
+
+  return [header, ...rows].join('\n')
+}
+
+export function buildExpensesCsv(expenses: StoreExpense[], currencySymbol = '₹'): string {
+  const escapeCsv = (val: string | number | null | undefined) => {
+    const str = String(val ?? '')
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`
+    }
+    return str
+  }
+
+  const header = [
+    'Date Time',
+    'Category',
+    'Description',
+    'Payment Method',
+    `Amount (${currencySymbol})`,
+    'Recorded By',
+    'Note'
+  ].join(',')
+
+  const rows = expenses.map((e) =>
+    [
+      escapeCsv(new Date(e.incurredAt).toLocaleString('en-IN')),
+      escapeCsv(e.category),
+      escapeCsv(e.title),
+      escapeCsv(e.paymentMethod),
+      escapeCsv((e.amountPaise / 100).toFixed(2)),
+      escapeCsv(e.createdByName),
+      escapeCsv(e.note ?? '')
+    ].join(',')
+  )
+
+  return [header, ...rows].join('\n')
+}
+
+export function buildSettlementsCsv(
+  settlements: StoreCostSettlement[],
+  currencySymbol = '₹'
+): string {
+  const escapeCsv = (val: string | number | null | undefined) => {
+    const str = String(val ?? '')
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`
+    }
+    return str
+  }
+
+  const header = [
+    'Date Time',
+    'Payment Method',
+    `Settled Amount (${currencySymbol})`,
+    'Recorded By',
+    'Note'
+  ].join(',')
+
+  const rows = settlements.map((s) =>
+    [
+      escapeCsv(new Date(s.settledAt).toLocaleString('en-IN')),
+      escapeCsv(s.paymentMethod),
+      escapeCsv((s.amountPaise / 100).toFixed(2)),
+      escapeCsv(s.createdByName),
+      escapeCsv(s.note ?? '')
+    ].join(',')
+  )
 
   return [header, ...rows].join('\n')
 }

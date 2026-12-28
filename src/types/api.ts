@@ -1,5 +1,6 @@
 export type StoreRole = 'Owner' | 'Manager' | 'Keeper'
 export type PaymentMethod = 'Cash' | 'UPI'
+export type LedgerPaymentMethod = 'Cash' | 'UPI' | 'Other'
 export type SaleStatus = 'Completed' | 'Voided'
 export type StockReason =
   | 'InitialStock'
@@ -156,6 +157,32 @@ export type PendingOfflineAction =
       createdAt: string
       syncError: string | null
     }
+
+export interface StoreExpense {
+  id: string
+  storeId: string
+  category: string
+  title: string
+  amountPaise: number
+  paymentMethod: LedgerPaymentMethod
+  note: string | null
+  incurredAt: string
+  createdByName: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StoreCostSettlement {
+  id: string
+  storeId: string
+  amountPaise: number
+  paymentMethod: LedgerPaymentMethod
+  note: string | null
+  settledAt: string
+  createdByName: string
+  createdAt: string
+  updatedAt: string
+}
 
 export interface CartEntry {
   item: CatalogItem

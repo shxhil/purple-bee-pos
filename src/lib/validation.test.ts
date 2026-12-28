@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildExpensesCsv,
   buildSalesCsv,
+  buildSettlementsCsv,
   buildTopSellingCsv,
   clampCartQuantity,
   computeCartSummary,
@@ -19,7 +21,7 @@ import {
   sanitizeDecimalInput,
   validateImageFileHeader
 } from './validation'
-import type { CatalogItem, SaleRecord } from '../types/api'
+import type { CatalogItem, SaleRecord, StoreCostSettlement, StoreExpense } from '../types/api'
 
 const sampleItem: CatalogItem = {
   id: 'item-1',
@@ -182,20 +184,70 @@ describe('sales breakdown & CSV export', () => {
     }
   ]
 
-  it('excludes voided sales and computes revenue, discount, cost, and profit totals', () => {
+  it('excludes voided sales and computes revenue, discount, cost, expenses, profit, and pending cost totals', () => {
     expect(computeSalesBreakdown(sales)).toEqual({
       completedCount: 2,
       voidedCount: 1,
       totalRevenuePaise: 40000,
       totalDiscountPaise: 0,
       totalCostPaise: 20000,
+      grossProfitPaise: 20000,
+      totalExpensePaise: 0,
+      expenseCount: 0,
       totalProfitPaise: 20000,
       profitMarginPercent: 50,
       uncostedUnitsSold: 0,
+      totalSettledCostPaise: 0,
+      settlementCount: 0,
+      pendingCostToSettlePaise: 20000,
+      overSettledCostPaise: 0,
       cashRevenuePaise: 15000,
       upiRevenuePaise: 25000,
       totalUnitsSold: 3
     })
+  })
+
+  it('deducts manual expenses from net profit and tracks pending cost to settle', () => {
+    const expenses: StoreExpense[] = [
+      {
+        id: 'exp-1',
+        storeId: 'store-1',
+        category: 'Fuel Charge',
+        title: 'Bike fuel to stall',
+        amountPaise: 5000,
+        paymentMethod: 'Cash',
+        note: null,
+        incurredAt: '2026-12-18T09:00:00Z',
+        createdByName: 'Mariyam',
+        createdAt: '2026-12-18T09:00:00Z',
+        updatedAt: '2026-12-18T09:00:00Z'
+      }
+    ]
+    const settlements: StoreCostSettlement[] = [
+      {
+        id: 'set-1',
+        storeId: 'store-1',
+        amountPaise: 12000,
+        paymentMethod: 'UPI',
+        note: 'Paid wholesale vendor',
+        settledAt: '2026-12-18T12:00:00Z',
+        createdByName: 'Mariyam',
+        createdAt: '2026-12-18T12:00:00Z',
+        updatedAt: '2026-12-18T12:00:00Z'
+      }
+    ]
+
+    const result = computeSalesBreakdown(sales, expenses, settlements)
+    expect(result.grossProfitPaise).toBe(20000)
+    expect(result.totalExpensePaise).toBe(5000)
+    expect(result.totalProfitPaise).toBe(15000)
+    expect(result.profitMarginPercent).toBe(37.5)
+    expect(result.totalSettledCostPaise).toBe(12000)
+    expect(result.pendingCostToSettlePaise).toBe(8000)
+    expect(result.overSettledCostPaise).toBe(0)
+
+    expect(buildExpensesCsv(expenses, '₹')).toContain('Bike fuel to stall')
+    expect(buildSettlementsCsv(settlements, '₹')).toContain('120.00')
   })
 
   it('tracks bargain discount amounts and computes sale subtotal accurately', () => {
