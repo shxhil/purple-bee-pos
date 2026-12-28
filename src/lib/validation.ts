@@ -47,6 +47,23 @@ export function mergeDisplayCategories(
   return result
 }
 
+export function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, '')
+  if (!cleaned) return ''
+
+  const dotIdx = cleaned.indexOf('.')
+  let intPart = dotIdx === -1 ? cleaned : cleaned.slice(0, dotIdx)
+  const decPart = dotIdx === -1 ? '' : cleaned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2)
+
+  if (dotIdx !== -1 && intPart === '') {
+    intPart = '0'
+  } else if (intPart.length > 1) {
+    intPart = intPart.replace(/^0+/, '') || '0'
+  }
+
+  return dotIdx === -1 ? intPart : `${intPart}.${decPart}`
+}
+
 export function parsePriceToPaise(raw: string | number): number {
   const normalized = typeof raw === 'number' ? raw.toString() : raw.replace(/[^0-9.]/g, '').trim()
   if (!normalized) return Number.NaN

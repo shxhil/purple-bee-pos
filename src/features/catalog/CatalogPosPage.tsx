@@ -15,7 +15,8 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Smartphone,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react'
 import { useAuth } from '../../app/AuthContext'
 import { fetchStoreCategories, fetchStoreItems, recordSale } from '../../lib/posService'
@@ -26,7 +27,8 @@ import {
   formatMoney,
   getStockStatus,
   mergeDisplayCategories,
-  parsePriceToPaise
+  parsePriceToPaise,
+  sanitizeDecimalInput
 } from '../../lib/validation'
 import type { CartEntry, CatalogItem, PaymentMethod } from '../../types/api'
 import { CategoryManagerModal } from '../../components/categories/CategoryManagerModal'
@@ -86,6 +88,8 @@ export function CatalogPosPage() {
   // Clear cart and banners when switching stores
   useEffect(() => {
     setCartQuantities({})
+    setDiscountInput('')
+    setSaleNote('')
     setCheckoutOpen(false)
     setInspectItem(null)
     setSaleBanner(null)
@@ -173,6 +177,9 @@ export function CatalogPosPage() {
         delete copy[item.id]
       } else {
         copy[item.id] = clamped
+      }
+      if (Object.keys(copy).length === 0) {
+        setDiscountInput('')
       }
       return copy
     })
@@ -569,7 +576,10 @@ export function CatalogPosPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setCartQuantities({})}
+                onClick={() => {
+                  setCartQuantities({})
+                  setDiscountInput('')
+                }}
                 className="rounded-xl px-3 py-2 text-xs font-semibold text-plum-200 hover:bg-white/10 hover:text-white"
               >
                 Clear
@@ -790,29 +800,70 @@ export function CatalogPosPage() {
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">
+              <label
+                htmlFor="checkout-discount-input"
+                className="mb-1 block text-xs font-semibold text-slate-600"
+              >
                 Bargain Discount ({currency}, optional)
               </label>
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                value={discountInput}
-                onChange={(e) => setDiscountInput(e.target.value)}
-                placeholder="0"
-                className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 text-sm font-semibold outline-none focus:border-plum-500"
-              />
+              <div className="relative">
+                <input
+                  id="checkout-discount-input"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(sanitizeDecimalInput(e.target.value))}
+                  onFocus={(e) => e.currentTarget.select()}
+                  placeholder="0"
+                  className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 pr-9 text-base font-semibold outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200 sm:text-sm"
+                />
+                {discountInput && (
+                  <button
+                    type="button"
+                    onClick={() => setDiscountInput('')}
+                    aria-label="Clear discount"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:bg-plum-50 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              {cartSummary.totalPaise >= 1000 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {[10, 20, 50]
+                    .filter((amt) => amt * 100 <= cartSummary.totalPaise)
+                    .map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setDiscountInput(String(amt))}
+                        className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
+                          discountInput === String(amt)
+                            ? 'border-plum-700 bg-plum-100 text-plum-900'
+                            : 'border-plum-200 bg-plum-50/70 text-slate-700 hover:bg-plum-100'
+                        }`}
+                      >
+                        −{currency}{amt}
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">
+              <label
+                htmlFor="checkout-sale-note"
+                className="mb-1 block text-xs font-semibold text-slate-600"
+              >
                 Sale Note (optional)
               </label>
               <input
+                id="checkout-sale-note"
                 type="text"
                 value={saleNote}
                 onChange={(e) => setSaleNote(e.target.value)}
                 placeholder="e.g. Paid by GPay / bundle deal"
-                className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 text-sm outline-none focus:border-plum-500"
+                className="w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 text-base outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200 sm:text-sm"
               />
             </div>
           </div>

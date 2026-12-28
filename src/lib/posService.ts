@@ -759,10 +759,8 @@ export async function recordSale(input: {
       p_store_id: input.storeId,
       p_payment_method: input.paymentMethod,
       p_items: payload,
-      p_note: input.note?.trim() || null
-    }
-    if (requestedDiscount > 0) {
-      rpcArgs.p_discount_paise = requestedDiscount
+      p_note: input.note?.trim() || null,
+      p_discount_paise: requestedDiscount
     }
     const { data, error } = await supabase.rpc('record_sale', rpcArgs)
     if (error) throw error
@@ -884,36 +882,36 @@ export async function fetchStoreSales(
     }
 
     const salesSelect = includeCost
-      ? 'id, store_id, sold_by_name, payment_method, subtotal_paise, discount_paise, total_paise, total_cost_paise, total_items, note, status, voided_at, edited_at, edit_note, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, unit_cost_paise, quantity, line_total_paise, line_cost_paise)'
-      : 'id, store_id, sold_by_name, payment_method, subtotal_paise, discount_paise, total_paise, total_items, note, status, voided_at, edited_at, edit_note, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise)'
+      ? 'id, store_id, sold_by_name, payment_method, subtotal_paise, discount_paise, total_paise, total_cost_paise, total_items, note, status, voided_at, edited_at, edit_note, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, unit_cost_paise, quantity, line_total_paise, line_cost_paise, is_active)'
+      : 'id, store_id, sold_by_name, payment_method, subtotal_paise, discount_paise, total_paise, total_items, note, status, voided_at, edited_at, edit_note, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise, is_active)'
 
     const legacySalesSelect = includeCost
       ? 'id, store_id, sold_by_name, payment_method, total_paise, total_cost_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, unit_cost_paise, quantity, line_total_paise, line_cost_paise)'
       : 'id, store_id, sold_by_name, payment_method, total_paise, total_items, note, status, voided_at, created_at, sale_items (id, sale_id, item_id, item_name_snapshot, unit_price_paise, quantity, line_total_paise)'
 
-    let { data, error } = await supabase
-      .from('sales')
-      .select(salesSelect)
-      .eq('store_id', storeId)
-      .order('created_at', { ascending: false })
-      .limit(limit)
-
-    if (error && (error.code === '42703' || String(error.message ?? '').includes('column'))) {
-      const retry = await supabase
+    const runSalesQuery = async (selectCols: string) =>
+      supabase
         .from('sales')
-        .select(legacySalesSelect)
+        .select(selectCols)
         .eq('store_id', storeId)
         .order('created_at', { ascending: false })
         .limit(limit)
+
+    let { data, error } = await runSalesQuery(salesSelect)
+
+    if (error && (error.code === '42703' || String(error.message ?? '').includes('column'))) {
+      const retry = await runSalesQuery(legacySalesSelect)
       data = retry.data
       error = retry.error
     }
 
     if (error) throw error
 
-    const serverSales: SaleRecord[] = (data ?? []).map((rawRow) => {
-      const row = rawRow as unknown as Record<string, unknown>
-      const rawItems = Array.isArray(row.sale_items) ? (row.sale_items as Record<string, unknown>[]) : []
+    const rows = (data ?? []) as unknown as Record<string, unknown>[]
+    const serverSales: SaleRecord[] = rows.map((row) => {
+      const rawItems = (
+        Array.isArray(row.sale_items) ? (row.sale_items as Record<string, unknown>[]) : []
+      ).filter((si) => si.is_active !== false)
       const totalPaise = Number(row.total_paise ?? 0)
       const discountPaise = Number(row.discount_paise ?? 0)
       return {
@@ -1050,10 +1048,8 @@ export async function syncStoreOfflineQueue(storeId: string): Promise<SyncQueueS
             p_store_id: action.storeId,
             p_payment_method: action.paymentMethod,
             p_items: payload,
-            p_note: action.note
-          }
-          if ((action.discountPaise ?? 0) > 0) {
-            rpcArgs.p_discount_paise = action.discountPaise
+            p_note: action.note,
+            p_discount_paise: action.discountPaise ?? 0
           }
           const { error } = await supabase.rpc('record_sale', rpcArgs)
           if (error) throw error

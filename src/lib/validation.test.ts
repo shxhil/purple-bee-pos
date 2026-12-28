@@ -16,6 +16,7 @@ import {
   normalizeJoinCode,
   parseOptionalCostToPaise,
   parsePriceToPaise,
+  sanitizeDecimalInput,
   validateImageFileHeader
 } from './validation'
 import type { CatalogItem, SaleRecord } from '../types/api'
@@ -60,6 +61,16 @@ describe('price & money helpers', () => {
   it('formats money neatly in INR', () => {
     expect(formatMoney(12000, '₹')).toBe('₹120')
     expect(formatMoney(4950, '₹')).toBe('₹49.50')
+  })
+
+  it('sanitizes decimal discount and price typing without blocking partial decimals or leading zeros', () => {
+    expect(sanitizeDecimalInput('')).toBe('')
+    expect(sanitizeDecimalInput('015')).toBe('15')
+    expect(sanitizeDecimalInput('0')).toBe('0')
+    expect(sanitizeDecimalInput('0.')).toBe('0.')
+    expect(sanitizeDecimalInput('.5')).toBe('0.5')
+    expect(sanitizeDecimalInput('₹12.509')).toBe('12.50')
+    expect(sanitizeDecimalInput('12..5')).toBe('12.5')
   })
 })
 

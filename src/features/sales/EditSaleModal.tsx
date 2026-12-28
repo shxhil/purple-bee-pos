@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Banknote, Minus, Plus, RotateCcw, Smartphone, Tag, Trash2 } from 'lucide-react'
+import { Banknote, Minus, Plus, RotateCcw, Smartphone, Tag, Trash2, X } from 'lucide-react'
 import { updateSale, type EditSaleLineInput } from '../../lib/posService'
-import { computeSaleSubtotalPaise, formatMoney, parsePriceToPaise } from '../../lib/validation'
+import {
+  computeSaleSubtotalPaise,
+  formatMoney,
+  parsePriceToPaise,
+  sanitizeDecimalInput
+} from '../../lib/validation'
 import type { CatalogItem, PaymentMethod, SaleRecord } from '../../types/api'
 import { Button, Modal } from '../../components/ui/UiPrimitives'
 
@@ -11,6 +16,7 @@ interface EditableLine {
   itemId: string | null
   itemNameSnapshot: string
   unitPricePaise: number
+  unitPriceInput: string
   unitCostPaise: number | null
   originalQty: number
   quantity: number
@@ -44,8 +50,8 @@ export function EditSaleModal({
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash')
   const [lines, setLines] = useState<EditableLine[]>([])
-  const [discountInput, setDiscountInput] = useState('0')
-  const [finalTotalInput, setFinalTotalInput] = useState('0')
+  const [discountInput, setDiscountInput] = useState('')
+  const [finalTotalInput, setFinalTotalInput] = useState('')
   const [note, setNote] = useState('')
   const [editNote, setEditNote] = useState('')
   const [addItemId, setAddItemId] = useState('')
@@ -63,6 +69,7 @@ export function EditSaleModal({
       itemId: line.itemId,
       itemNameSnapshot: line.itemNameSnapshot,
       unitPricePaise: line.unitPricePaise,
+      unitPriceInput: paiseToInput(line.unitPricePaise),
       unitCostPaise: line.unitCostPaise ?? null,
       originalQty: line.quantity,
       quantity: line.quantity
@@ -70,7 +77,7 @@ export function EditSaleModal({
     setLines(initialLines)
     const initialSubtotal = computeSaleSubtotalPaise(sale)
     const initialDiscount = Math.max(0, sale.discountPaise ?? Math.max(0, initialSubtotal - sale.totalPaise))
-    setDiscountInput(paiseToInput(initialDiscount))
+    setDiscountInput(initialDiscount > 0 ? paiseToInput(initialDiscount) : '')
     setFinalTotalInput(paiseToInput(sale.totalPaise))
     setNote(sale.note ?? '')
     setEditNote('')
@@ -123,19 +130,22 @@ export function EditSaleModal({
   }
 
   const syncFinalFromDiscount = (rawDiscount: string, nextSubtotal = subtotalPaise) => {
-    setDiscountInput(rawDiscount)
-    const parsed = parsePriceToPaise(rawDiscount.trim() === '' ? '0' : rawDiscount)
+    const clean = sanitizeDecimalInput(rawDiscount)
+    setDiscountInput(clean)
+    const parsed = clean === '' ? 0 : parsePriceToPaise(clean)
     if (Number.isFinite(parsed) && parsed >= 0) {
       setFinalTotalInput(paiseToInput(Math.max(0, nextSubtotal - parsed)))
     }
   }
 
   const syncDiscountFromFinal = (rawFinal: string, nextSubtotal = subtotalPaise) => {
-    setFinalTotalInput(rawFinal)
-    const parsed = parsePriceToPaise(rawFinal.trim() === '' ? '0' : rawFinal)
+    const clean = sanitizeDecimalInput(rawFinal)
+    setFinalTotalInput(clean)
+    if (clean === '') return
+    const parsed = parsePriceToPaise(clean)
     if (Number.isFinite(parsed) && parsed >= 0) {
       const nextDiscount = Math.max(0, nextSubtotal - parsed)
-      setDiscountInput(paiseToInput(nextDiscount))
+      setDiscountInput(nextDiscount > 0 ? paiseToInput(nextDiscount) : '')
     }
   }
 
@@ -143,12 +153,12 @@ export function EditSaleModal({
     setLines(nextLines)
     setItemsDirty(true)
     const nextSubtotal = nextLines.reduce((acc, l) => acc + l.unitPricePaise * l.quantity, 0)
-    const currentDiscount = parsePriceToPaise(discountInput.trim() === '' ? '0' : discountInput)
+    const currentDiscount = discountInput.trim() === '' ? 0 : parsePriceToPaise(discountInput)
     const safeDiscount =
       Number.isFinite(currentDiscount) && currentDiscount >= 0
         ? Math.min(currentDiscount, nextSubtotal)
         : 0
-    setDiscountInput(paiseToInput(safeDiscount))
+    setDiscountInput(safeDiscount > 0 ? paiseToInput(safeDiscount) : '')
     setFinalTotalInput(paiseToInput(Math.max(0, nextSubtotal - safeDiscount)))
   }
 
@@ -162,9 +172,14 @@ export function EditSaleModal({
   }
 
   const handleUnitPriceChange = (key: string, rawPrice: string) => {
-    const parsed = parsePriceToPaise(rawPrice.trim() === '' ? '0' : rawPrice)
+    const clean = sanitizeDecimalInput(rawPrice)
+    const parsed = clean === '' ? 0 : parsePriceToPaise(clean)
     if (!Number.isFinite(parsed) || parsed < 0) return
-    applyLinesUpdate(lines.map((l) => (l.key === key ? { ...l, unitPricePaise: parsed } : l)))
+    applyLinesUpdate(
+      lines.map((l) =>
+        l.key === key ? { ...l, unitPriceInput: clean, unitPricePaise: parsed } : l
+      )
+    )
   }
 
   const handleRemoveLine = (key: string) => {
@@ -185,6 +200,7 @@ export function EditSaleModal({
       itemId: catalog.id,
       itemNameSnapshot: catalog.name,
       unitPricePaise: catalog.pricePaise,
+      unitPriceInput: paiseToInput(catalog.pricePaise),
       unitCostPaise: catalog.costPaise ?? null,
       originalQty: 0,
       quantity: 1
@@ -196,6 +212,9 @@ export function EditSaleModal({
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!sale) throw new Error('No sale selected')
+      if (isCompleted && finalTotalInput.trim() === '') {
+        throw new Error('Please enter the final collected amount.')
+      }
       const parsedDiscount = parsePriceToPaise(discountInput.trim() === '' ? '0' : discountInput)
       if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0) {
         throw new Error('Discount amount must be zero or positive.')
@@ -308,7 +327,7 @@ export function EditSaleModal({
               </span>
             </div>
 
-            <div className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
+            <div className="space-y-2">
               {lines.map((line) => {
                 const maxQty = getMaxQtyForLine(line)
                 return (
@@ -323,12 +342,13 @@ export function EditSaleModal({
                       <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
                         <span>Unit price ({currency}):</span>
                         <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={paiseToInput(line.unitPricePaise)}
+                          type="text"
+                          inputMode="decimal"
+                          value={line.unitPriceInput}
                           onChange={(e) => handleUnitPriceChange(line.key, e.target.value)}
-                          className="w-20 rounded-lg border border-plum-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-800 outline-none focus:border-plum-500"
+                          onFocus={(e) => e.currentTarget.select()}
+                          placeholder="0"
+                          className="w-24 rounded-lg border border-plum-200 bg-white px-2 py-1 text-base font-semibold text-slate-800 outline-none focus:border-plum-500 sm:w-20 sm:py-0.5 sm:text-xs"
                         />
                         {maxQty !== null && (
                           <span className="text-[10px] text-slate-400">max {maxQty}</span>
@@ -419,32 +439,76 @@ export function EditSaleModal({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label
+                  htmlFor="edit-sale-discount-input"
+                  className="mb-1 block text-[11px] font-semibold text-slate-600"
+                >
                   Discount Given ({currency})
                 </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={discountInput}
-                  onChange={(e) => syncFinalFromDiscount(e.target.value)}
-                  className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-sm font-bold outline-none focus:border-plum-500"
-                />
+                <div className="relative">
+                  <input
+                    id="edit-sale-discount-input"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={discountInput}
+                    onChange={(e) => syncFinalFromDiscount(e.target.value)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    placeholder="0"
+                    className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 pr-8 text-base font-bold outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200 sm:text-sm"
+                  />
+                  {discountInput && (
+                    <button
+                      type="button"
+                      onClick={() => syncFinalFromDiscount('')}
+                      aria-label="Clear discount"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:bg-plum-50 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label
+                  htmlFor="edit-sale-final-total-input"
+                  className="mb-1 block text-[11px] font-semibold text-slate-600"
+                >
                   Final Collected Amount ({currency})
                 </label>
                 <input
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  id="edit-sale-final-total-input"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
                   value={finalTotalInput}
                   onChange={(e) => syncDiscountFromFinal(e.target.value)}
-                  className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-sm font-extrabold text-plum-900 outline-none focus:border-plum-500"
+                  onFocus={(e) => e.currentTarget.select()}
+                  placeholder={paiseToInput(subtotalPaise)}
+                  className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-base font-extrabold text-plum-900 outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200 sm:text-sm"
                 />
               </div>
             </div>
+            {subtotalPaise >= 1000 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {[10, 20, 50]
+                  .filter((amt) => amt * 100 <= subtotalPaise)
+                  .map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => syncFinalFromDiscount(String(amt))}
+                      className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
+                        discountInput === String(amt)
+                          ? 'border-plum-700 bg-plum-100 text-plum-900'
+                          : 'border-amber-200 bg-white text-slate-700 hover:bg-amber-50'
+                      }`}
+                    >
+                      −{currency}{amt}
+                    </button>
+                  ))}
+              </div>
+            )}
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/60 pt-2 text-xs">
               <span className="text-slate-600">
                 Subtotal: <strong>{formatMoney(subtotalPaise, currency)}</strong>
@@ -485,7 +549,7 @@ export function EditSaleModal({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="e.g. Paid via GPay / bargain deal"
-              className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-sm outline-none focus:border-plum-500"
+              className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-base outline-none focus:border-plum-500 sm:text-sm"
             />
           </div>
           <div>
@@ -497,7 +561,7 @@ export function EditSaleModal({
               value={editNote}
               onChange={(e) => setEditNote(e.target.value)}
               placeholder="e.g. UPI was entered by mistake"
-              className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-sm outline-none focus:border-plum-500"
+              className="w-full rounded-xl border border-plum-200 bg-white px-3 py-2 text-base outline-none focus:border-plum-500 sm:text-sm"
             />
           </div>
         </div>
