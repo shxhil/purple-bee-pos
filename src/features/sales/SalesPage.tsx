@@ -6,6 +6,7 @@ import {
   Banknote,
   ChevronRight,
   Download,
+  Flame,
   Fuel,
   HandCoins,
   Pencil,
@@ -15,14 +16,17 @@ import {
   Settings2,
   Smartphone,
   Tag,
+  Trash2,
   TrendingUp,
   Trophy,
   Wallet
 } from 'lucide-react'
 import { useAuth } from '../../app/AuthContext'
 import {
+  archiveStoreCashClosing,
   archiveStoreExpense,
   fetchStockMovements,
+  fetchStoreCashClosings,
   fetchStoreCostSettlements,
   fetchStoreExpenseTypes,
   fetchStoreExpenses,
@@ -36,6 +40,7 @@ import {
   buildSalesCsv,
   buildSettlementsCsv,
   buildTopSellingCsv,
+  computeCashDrawerSummary,
   computeExpenseCategoryBreakdown,
   computeSaleSubtotalPaise,
   computeSalesBreakdown,
@@ -46,6 +51,8 @@ import {
 import type {
   PaymentMethod,
   SaleRecord,
+  StockLossType,
+  StoreCashClosing,
   StoreCostSettlement,
   StoreExpense
 } from '../../types/api'
@@ -57,12 +64,30 @@ import {
   EmptyState,
   PageLoader
 } from '../../components/ui/UiPrimitives'
+import { CashDrawerModal } from './CashDrawerModal'
 import { EditSaleModal } from './EditSaleModal'
 import { ExpenseModal, SettlementModal } from './ExpenseAndSettlementModals'
 import { ExpenseDetailsModal } from './ExpenseDetailsModal'
 import { ExpenseTypeManagerModal } from './ExpenseTypeManagerModal'
+import { PeakHeatmapPanel } from './PeakHeatmapPanel'
 
-type SalesTab = 'sales' | 'top' | 'expenses' | 'settlements' | 'voided' | 'movements'
+type SalesTab =
+  | 'sales'
+  | 'top'
+  | 'heatmap'
+  | 'cashbox'
+  | 'expenses'
+  | 'settlements'
+  | 'voided'
+  | 'movements'
+
+const LOSS_TYPE_LABELS: Record<StockLossType, string> = {
+  Damaged: 'Damaged Stock',
+  Lost: 'Lost / Shrinkage',
+  Sample: 'Free Sample',
+  StallUse: 'Stall Use',
+  ManualAdjust: 'Manual Adjust'
+}
 
 const MOVEMENT_REASON_LABELS: Record<string, string> = {
   InitialStock: 'Initial Stock',
@@ -104,6 +129,8 @@ export function SalesPage() {
   const [deleteExpenseTarget, setDeleteExpenseTarget] = useState<StoreExpense | null>(null)
   const [settlementModalOpen, setSettlementModalOpen] = useState(false)
   const [editingSettlement, setEditingSettlement] = useState<StoreCostSettlement | null>(null)
+  const [cashDrawerOpen, setCashDrawerOpen] = useState(false)
+  const [deleteClosingTarget, setDeleteClosingTarget] = useState<StoreCashClosing | null>(null)
 
   const { data: sales = [], isLoading } = useQuery({
     queryKey: ['sales', storeId, isAdmin ? 'admin' : 'keeper'],
@@ -129,6 +156,12 @@ export function SalesPage() {
     enabled: Boolean(storeId && isAdmin)
   })
 
+  const { data: cashClosings = [] } = useQuery({
+    queryKey: ['cash-closings', storeId, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreCashClosings(storeId, isAdmin),
+    enabled: Boolean(storeId && isAdmin)
+  })
+
   const { data: catalogItems = [] } = useQuery({
     queryKey: ['items', storeId, false, isAdmin ? 'admin' : 'keeper'],
     queryFn: () => fetchStoreItems(storeId, false, isAdmin),
@@ -136,8 +169,8 @@ export function SalesPage() {
   })
 
   const { data: movements = [], isLoading: loadingMovements } = useQuery({
-    queryKey: ['stock-movements', storeId],
-    queryFn: () => fetchStockMovements(storeId, 100),
+    queryKey: ['stock-movements', storeId, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStockMovements(storeId, 100, isAdmin),
     enabled: Boolean(storeId && tab === 'movements')
   })
 
@@ -162,6 +195,7 @@ export function SalesPage() {
     filteredByDate,
     filteredExpenses,
     filteredSettlements,
+    filteredCashClosings,
     yesterdayCompletedCount,
     weekCompletedCount
   } = useMemo(() => {
@@ -193,14 +227,27 @@ export function SalesPage() {
       filteredByDate: matched,
       filteredExpenses: expenses.filter((exp) => inRange(exp.incurredAt)),
       filteredSettlements: settlements.filter((settle) => inRange(settle.settledAt)),
+      filteredCashClosings: cashClosings.filter((closing) => inRange(closing.closedAt)),
       yesterdayCompletedCount: yCount,
       weekCompletedCount: wCount
     }
-  }, [sales, expenses, settlements, dateRange])
+  }, [sales, expenses, settlements, cashClosings, dateRange])
 
   const breakdown = useMemo(
     () => computeSalesBreakdown(filteredByDate, filteredExpenses, filteredSettlements),
     [filteredByDate, filteredExpenses, filteredSettlements]
+  )
+
+  const cashDrawerSummary = useMemo(
+    () =>
+      computeCashDrawerSummary({
+        openingFloatPaise: 0,
+        sales: filteredByDate,
+        expenses: filteredExpenses,
+        settlements: filteredSettlements,
+        includeAdminDeductions: isAdmin
+      }),
+    [filteredByDate, filteredExpenses, filteredSettlements, isAdmin]
   )
 
   const overallBreakdown = useMemo(
@@ -273,11 +320,41 @@ export function SalesPage() {
     }
   })
 
+  const archiveClosingMutation = useMutation({
+    mutationFn: (closingId: string) => archiveStoreCashClosing(closingId),
+    onSuccess: () => {
+      setDeleteClosingTarget(null)
+      queryClient.invalidateQueries({ queryKey: ['cash-closings', storeId] })
+    }
+  })
+
   const handleExportCsv = () => {
     const isTopTab = tab === 'top'
     const isVoidTab = tab === 'voided'
     const isExpenseTab = tab === 'expenses'
     const isSettlementTab = tab === 'settlements'
+    const isCashBoxTab = tab === 'cashbox'
+
+    const cashBoxCsv = isCashBoxTab
+      ? [
+          `Closed At,Date,Opening Float (${currency}),Cash Sales (${currency}),Cash Expenses (${currency}),Cash Cost Paid (${currency}),Expected Cash (${currency}),Counted Cash (${currency}),Variance (${currency}),Recorded By,Note`,
+          ...filteredCashClosings.map((c) =>
+            [
+              `"${new Date(c.closedAt).toLocaleString('en-IN')}"`,
+              c.closingDate,
+              (c.openingFloatPaise / 100).toFixed(2),
+              (c.cashSalesPaise / 100).toFixed(2),
+              (c.cashExpensesPaise / 100).toFixed(2),
+              (c.cashSettlementsPaise / 100).toFixed(2),
+              (c.expectedCashPaise / 100).toFixed(2),
+              (c.countedCashPaise / 100).toFixed(2),
+              (c.variancePaise / 100).toFixed(2),
+              `"${(c.createdByName || 'Owner').replace(/"/g, '""')}"`,
+              `"${(c.note || '').replace(/"/g, '""')}"`
+            ].join(',')
+          )
+        ].join('\n')
+      : ''
 
     const csv = isTopTab
       ? buildTopSellingCsv(topSellingItems, currency, isAdmin)
@@ -285,16 +362,20 @@ export function SalesPage() {
         ? buildExpensesCsv(filteredExpenses, currency)
         : isSettlementTab
           ? buildSettlementsCsv(filteredSettlements, currency)
-          : buildSalesCsv(isVoidTab ? voidedSales : completedSales, currency, isAdmin)
+          : isCashBoxTab
+            ? cashBoxCsv
+            : buildSalesCsv(isVoidTab ? voidedSales : completedSales, currency, isAdmin)
     const suffix = isTopTab
       ? 'top-selling'
       : isExpenseTab
         ? 'expenses'
         : isSettlementTab
           ? 'cost-settlements'
-          : isVoidTab
-            ? 'voided-sales'
-            : 'sales'
+          : isCashBoxTab
+            ? 'cash-drawer'
+            : isVoidTab
+              ? 'voided-sales'
+              : 'sales'
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -311,9 +392,11 @@ export function SalesPage() {
         ? filteredExpenses.length === 0
         : tab === 'settlements'
           ? filteredSettlements.length === 0
-          : tab === 'voided'
-            ? voidedSales.length === 0
-            : completedSales.length === 0
+          : tab === 'cashbox'
+            ? filteredCashClosings.length === 0
+            : tab === 'voided'
+              ? voidedSales.length === 0
+              : completedSales.length === 0
 
   if (isLoading) return <PageLoader label="Loading sales report..." />
 
@@ -334,6 +417,14 @@ export function SalesPage() {
         <div className="flex flex-wrap gap-2">
           {isAdmin && (
             <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCashDrawerOpen(true)}
+              >
+                <Banknote className="h-4 w-4 text-emerald-700" />
+                Cash Box
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -366,9 +457,11 @@ export function SalesPage() {
                 ? 'Export Expenses'
                 : tab === 'settlements'
                   ? 'Export Settled'
-                  : tab === 'voided'
-                    ? 'Export Voided'
-                    : 'Export Sales'}
+                  : tab === 'cashbox'
+                    ? 'Export Cash Log'
+                    : tab === 'voided'
+                      ? 'Export Voided'
+                      : 'Export Sales'}
           </Button>
         </div>
       </div>
@@ -586,13 +679,39 @@ export function SalesPage() {
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             <Card className="p-3.5">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-                <Banknote className="h-4 w-4 text-emerald-600" />
-                Cash Total
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                  <Banknote className="h-4 w-4 text-emerald-600" />
+                  Cash Total
+                </div>
+                {filteredCashClosings[0] && (
+                  <Badge
+                    tone={
+                      filteredCashClosings[0].variancePaise === 0
+                        ? 'green'
+                        : filteredCashClosings[0].variancePaise > 0
+                          ? 'plum'
+                          : 'red'
+                    }
+                  >
+                    {filteredCashClosings[0].variancePaise === 0
+                      ? 'Balanced'
+                      : filteredCashClosings[0].variancePaise > 0
+                        ? `+${formatMoney(filteredCashClosings[0].variancePaise, currency)}`
+                        : `−${formatMoney(Math.abs(filteredCashClosings[0].variancePaise), currency)}`}
+                  </Badge>
+                )}
               </div>
               <div className="mt-1 text-lg font-extrabold text-slate-900">
                 {formatMoney(breakdown.cashRevenuePaise, currency)}
               </div>
+              <button
+                type="button"
+                onClick={() => setCashDrawerOpen(true)}
+                className="mt-1 text-[11px] font-bold text-plum-700 hover:underline"
+              >
+                + Reconcile Cash Drawer
+              </button>
             </Card>
             <Card className="p-3.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
@@ -680,8 +799,32 @@ export function SalesPage() {
           Top Selling ({topSellingItems.length})
         </button>
 
+        <button
+          type="button"
+          onClick={() => setTab('heatmap')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+            tab === 'heatmap' ? 'bg-plum-700 text-white' : 'bg-white text-slate-600 hover:bg-plum-50'
+          }`}
+        >
+          <Flame className="h-4 w-4" />
+          Peak Times
+        </button>
+
         {isAdmin && (
           <>
+            <button
+              type="button"
+              onClick={() => setTab('cashbox')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                tab === 'cashbox'
+                  ? 'bg-plum-700 text-white'
+                  : 'bg-white text-slate-600 hover:bg-plum-50'
+              }`}
+            >
+              <Banknote className="h-4 w-4" />
+              Cash Box ({filteredCashClosings.length})
+            </button>
+
             <button
               type="button"
               onClick={() => setTab('expenses')}
@@ -969,6 +1112,119 @@ export function SalesPage() {
                   </div>
                 )
               })}
+            </Card>
+          )}
+        </div>
+      ) : tab === 'heatmap' ? (
+        <PeakHeatmapPanel
+          salesInFilter={filteredByPayment}
+          allSales={sales}
+          dateRangeLabel={dateRangeLabel}
+          currency={currency}
+          isAdmin={isAdmin}
+        />
+      ) : tab === 'cashbox' && isAdmin ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+            <div className="space-y-1">
+              <div className="text-xs font-extrabold uppercase tracking-wide text-emerald-950">
+                End-of-Day Cash Drawer Summary ({dateRangeLabel})
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                <span>
+                  Cash Sales: <strong className="text-emerald-700">+{formatMoney(cashDrawerSummary.cashSalesPaise, currency)}</strong>
+                </span>
+                <span>
+                  Cash Expenses: <strong className="text-rose-700">−{formatMoney(cashDrawerSummary.cashExpensesPaise, currency)}</strong>
+                </span>
+                <span>
+                  Cash Settlements: <strong className="text-rose-700">−{formatMoney(cashDrawerSummary.cashSettlementsPaise, currency)}</strong>
+                </span>
+                <span>
+                  Expected Net Cash (before float):{' '}
+                  <strong className="text-slate-950">
+                    {formatMoney(cashDrawerSummary.expectedCashPaise, currency)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <Button size="sm" onClick={() => setCashDrawerOpen(true)}>
+              <Banknote className="h-4 w-4" />
+              Reconcile Cash Drawer
+            </Button>
+          </div>
+
+          {filteredCashClosings.length === 0 ? (
+            <EmptyState
+              icon={<Banknote className="h-7 w-7" />}
+              title="No cash drawer closings in this range"
+              description="Count the notes & coins in your stall cash box at closing time to log variance against expected cash sales and payouts."
+              action={
+                <Button size="sm" onClick={() => setCashDrawerOpen(true)}>
+                  <Plus className="h-4 w-4" />
+                  Record First Closing
+                </Button>
+              }
+            />
+          ) : (
+            <Card className="divide-y divide-plum-100 overflow-hidden">
+              {filteredCashClosings.map((closing) => (
+                <div
+                  key={closing.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">
+                        Counted {formatMoney(closing.countedCashPaise, currency)}
+                      </span>
+                      <Badge
+                        tone={
+                          closing.variancePaise === 0
+                            ? 'green'
+                            : closing.variancePaise > 0
+                              ? 'plum'
+                              : 'red'
+                        }
+                      >
+                        {closing.variancePaise === 0
+                          ? 'Balanced (₹0)'
+                          : closing.variancePaise > 0
+                            ? `Excess +${formatMoney(closing.variancePaise, currency)}`
+                            : `Short −${formatMoney(Math.abs(closing.variancePaise), currency)}`}
+                      </Badge>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {new Date(closing.closedAt).toLocaleString('en-IN', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short'
+                      })}{' '}
+                      · By {closing.createdByName} · Expected:{' '}
+                      <strong>{formatMoney(closing.expectedCashPaise, currency)}</strong> (Float{' '}
+                      {formatMoney(closing.openingFloatPaise, currency)} + Sales{' '}
+                      {formatMoney(closing.cashSalesPaise, currency)} − Cash Payouts{' '}
+                      {formatMoney(
+                        closing.cashExpensesPaise + closing.cashSettlementsPaise,
+                        currency
+                      )}
+                      )
+                    </div>
+                    {closing.note && (
+                      <p className="text-xs italic text-slate-500">Note: {closing.note}</p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setDeleteClosingTarget(closing)}
+                    aria-label="Delete cash closing entry"
+                    className="rounded-lg border border-rose-200 p-2 text-rose-600 transition hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
             </Card>
           )}
         </div>
@@ -1357,17 +1613,33 @@ export function SalesPage() {
           {movements.map((mv) => (
             <div key={mv.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="truncate font-bold text-slate-900">{mv.itemNameSnapshot}</span>
+                  {mv.lossType && (
+                    <Badge tone={mv.lossType === 'Damaged' || mv.lossType === 'Lost' ? 'red' : 'amber'}>
+                      {LOSS_TYPE_LABELS[mv.lossType] ?? mv.lossType}
+                    </Badge>
+                  )}
+                  {isAdmin && mv.costImpactPaise && mv.costImpactPaise > 0 && (
+                    <Badge tone="neutral">
+                      Expense: −{formatMoney(mv.costImpactPaise, currency)}
+                    </Badge>
+                  )}
                   {mv.isPendingSync && <Badge tone="amber">Pending Sync</Badge>}
                 </div>
                 <div className="text-xs text-slate-500">
-                  {MOVEMENT_REASON_LABELS[mv.reason] ?? mv.reason} · by {mv.actorName} ·{' '}
+                  {mv.lossType
+                    ? LOSS_TYPE_LABELS[mv.lossType]
+                    : MOVEMENT_REASON_LABELS[mv.reason] ?? mv.reason}{' '}
+                  · by {mv.actorName} ·{' '}
                   {new Date(mv.createdAt).toLocaleString('en-IN', {
                     dateStyle: 'short',
                     timeStyle: 'short'
                   })}
                 </div>
+                {mv.note && (
+                  <p className="mt-0.5 text-xs italic text-slate-500">Note: {mv.note}</p>
+                )}
               </div>
               <div className="shrink-0 text-right">
                 <div
@@ -1480,6 +1752,20 @@ export function SalesPage() {
             }}
           />
 
+          <CashDrawerModal
+            open={cashDrawerOpen}
+            storeId={storeId}
+            userId={user.id}
+            actorName={actorName}
+            currency={currency}
+            dateRangeLabel={dateRangeLabel}
+            previousCountedPaise={cashClosings[0]?.countedCashPaise ?? null}
+            cashSalesPaise={cashDrawerSummary.cashSalesPaise}
+            cashExpensesPaise={cashDrawerSummary.cashExpensesPaise}
+            cashSettlementsPaise={cashDrawerSummary.cashSettlementsPaise}
+            onClose={() => setCashDrawerOpen(false)}
+          />
+
           <ConfirmDialog
             open={Boolean(deleteExpenseTarget)}
             title="Delete Expense Entry?"
@@ -1495,6 +1781,23 @@ export function SalesPage() {
               }
             }}
             onCancel={() => setDeleteExpenseTarget(null)}
+          />
+
+          <ConfirmDialog
+            open={Boolean(deleteClosingTarget)}
+            title="Delete Cash Closing Entry?"
+            description={`Remove this cash reconciliation log of ${formatMoney(
+              deleteClosingTarget?.countedCashPaise ?? 0,
+              currency
+            )}? Sales & expense records remain unchanged.`}
+            confirmLabel="Delete Closing"
+            loading={archiveClosingMutation.isPending}
+            onConfirm={() => {
+              if (deleteClosingTarget) {
+                archiveClosingMutation.mutate(deleteClosingTarget.id)
+              }
+            }}
+            onCancel={() => setDeleteClosingTarget(null)}
           />
         </>
       )}

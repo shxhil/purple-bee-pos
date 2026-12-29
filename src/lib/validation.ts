@@ -682,6 +682,370 @@ export function computeExpenseCategoryBreakdown(
     .sort((a, b) => b.totalPaise - a.totalPaise || a.category.localeCompare(b.category))
 }
 
+export function computeCashChangeSuggestions(finalPaise: number): number[] {
+  if (!Number.isFinite(finalPaise) || finalPaise <= 0) return []
+  const rupees = finalPaise / 100
+  const candidates = new Set<number>()
+
+  const steps = [10, 50, 100]
+  for (const step of steps) {
+    const rounded = Math.ceil(rupees / step) * step * 100
+    if (rounded >= finalPaise) candidates.add(rounded)
+  }
+
+  for (const note of [2000, 5000, 10000, 20000, 50000, 100000, 200000]) {
+    if (note >= finalPaise) candidates.add(note)
+  }
+
+  return Array.from(candidates)
+    .sort((a, b) => a - b)
+    .slice(0, 4)
+}
+
+export function computeCashChange(
+  finalPaise: number,
+  receivedPaise: number
+): {
+  changePaise: number
+  shortPaise: number
+  isExact: boolean
+} {
+  const due = Math.max(0, Math.round(finalPaise))
+  const paid = Math.max(0, Math.round(receivedPaise))
+  return {
+    changePaise: Math.max(0, paid - due),
+    shortPaise: Math.max(0, due - paid),
+    isExact: paid === due
+  }
+}
+
+export function computeCashDrawerSummary(input: {
+  openingFloatPaise: number
+  sales: Pick<SaleRecord, 'status' | 'paymentMethod' | 'totalPaise'>[]
+  expenses?: Pick<StoreExpense, 'paymentMethod' | 'amountPaise'>[]
+  settlements?: Pick<StoreCostSettlement, 'paymentMethod' | 'amountPaise'>[]
+  includeAdminDeductions?: boolean
+}): {
+  openingFloatPaise: number
+  cashSalesPaise: number
+  upiSalesPaise: number
+  cashExpensesPaise: number
+  cashSettlementsPaise: number
+  expectedCashPaise: number
+} {
+  const openingFloatPaise = Math.max(0, Math.round(input.openingFloatPaise || 0))
+  let cashSalesPaise = 0
+  let upiSalesPaise = 0
+
+  for (const s of input.sales) {
+    if (s.status === 'Voided') continue
+    if (s.paymentMethod === 'Cash') cashSalesPaise += Math.max(0, s.totalPaise)
+    else if (s.paymentMethod === 'UPI') upiSalesPaise += Math.max(0, s.totalPaise)
+  }
+
+  let cashExpensesPaise = 0
+  let cashSettlementsPaise = 0
+  if (input.includeAdminDeductions) {
+    for (const e of input.expenses ?? []) {
+      if (e.paymentMethod === 'Cash') cashExpensesPaise += Math.max(0, e.amountPaise)
+    }
+    for (const st of input.settlements ?? []) {
+      if (st.paymentMethod === 'Cash') cashSettlementsPaise += Math.max(0, st.amountPaise)
+    }
+  }
+
+  const expectedCashPaise =
+    openingFloatPaise + cashSalesPaise - cashExpensesPaise - cashSettlementsPaise
+
+  return {
+    openingFloatPaise,
+    cashSalesPaise,
+    upiSalesPaise,
+    cashExpensesPaise,
+    cashSettlementsPaise,
+    expectedCashPaise
+  }
+}
+
+export interface RestockShoppingItem {
+  item: CatalogItem
+  status: 'out' | 'low'
+  suggestedQty: number
+  estCostPaise: number | null
+}
+
+export function computeRestockShoppingList(items: CatalogItem[]): RestockShoppingItem[] {
+  return items
+    .filter((item) => item.isActive && item.quantity <= item.lowStockThreshold)
+    .map((item) => {
+      const targetStock = Math.max(item.lowStockThreshold * 2, item.lowStockThreshold + 5, 1)
+      const suggestedQty = Math.max(1, targetStock - item.quantity)
+      const hasCost = item.costPaise !== null && item.costPaise !== undefined
+      return {
+        item,
+        status: (item.quantity <= 0 ? 'out' : 'low') as 'out' | 'low',
+        suggestedQty,
+        estCostPaise: hasCost ? (item.costPaise as number) * suggestedQty : null
+      }
+    })
+    .sort(
+      (a, b) =>
+        a.item.quantity - b.item.quantity ||
+        a.item.category.localeCompare(b.item.category) ||
+        a.item.name.localeCompare(b.item.name)
+    )
+}
+
+export function buildRestockShoppingText(
+  rows: RestockShoppingItem[],
+  storeName: string,
+  currencySymbol = '₹',
+  includeCost = false,
+  customQtyByItemId?: Record<string, number>
+): string {
+  const cleanStore = storeName.trim() || 'Stall'
+  const lines = [`*POPSPOT Restock List — ${cleanStore}*`, `Date: ${new Date().toLocaleDateString('en-IN')}`, '']
+  let totalUnits = 0
+  let totalEstCost = 0
+
+  for (const row of rows) {
+    const buyQty = Math.max(1, Math.trunc(customQtyByItemId?.[row.item.id] ?? row.suggestedQty))
+    totalUnits += buyQty
+    const unitCost = row.item.costPaise
+    const costNote =
+      includeCost && unitCost !== null && unitCost !== undefined
+        ? ` · ~${formatMoney(unitCost * buyQty, currencySymbol)}`
+        : ''
+    if (includeCost && unitCost !== null && unitCost !== undefined) {
+      totalEstCost += unitCost * buyQty
+    }
+    lines.push(
+      `- ${row.item.name} (${row.item.category}): Buy ${buyQty} pcs (Left: ${row.item.quantity}, Min: ${row.item.lowStockThreshold})${costNote}`
+    )
+  }
+
+  lines.push('')
+  lines.push(`Total to buy: ${rows.length} items · ${totalUnits} pcs`)
+  if (includeCost && totalEstCost > 0) {
+    lines.push(`Est. wholesale budget: ${formatMoney(totalEstCost, currencySymbol)}`)
+  }
+  return lines.join('\n')
+}
+
+export const HEATMAP_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const
+export const HEATMAP_TIME_SLOTS = [
+  { id: 'early', label: '12a-9a', short: 'Early', startHour: 0, endHour: 9 },
+  { id: 'morning', label: '9a-12p', short: 'Morning', startHour: 9, endHour: 12 },
+  { id: 'afternoon', label: '12p-3p', short: 'Midday', startHour: 12, endHour: 15 },
+  { id: 'evening', label: '3p-6p', short: 'Afternoon', startHour: 15, endHour: 18 },
+  { id: 'rush', label: '6p-9p', short: 'Eve Rush', startHour: 18, endHour: 21 },
+  { id: 'late', label: '9p-12a', short: 'Night', startHour: 21, endHour: 24 }
+] as const
+
+export interface TimeBucketStat {
+  label: string
+  ordersCount: number
+  unitsSold: number
+  revenuePaise: number
+  profitPaise: number | null
+  intensity: number
+}
+
+export interface SalesTimeHeatmap {
+  totalSalesAnalyzed: number
+  bestDay: (TimeBucketStat & { dayIndex: number }) | null
+  peakHour: (TimeBucketStat & { hour: number }) | null
+  peakSlot: { dayLabel: string; slotLabel: string; ordersCount: number; revenuePaise: number } | null
+  days: TimeBucketStat[]
+  hours: (TimeBucketStat & { hour: number })[]
+  matrix: TimeBucketStat[][]
+}
+
+export function formatHourLabel(hour: number): string {
+  const h = ((hour % 24) + 24) % 24
+  const suffix = h >= 12 ? 'PM' : 'AM'
+  const hour12 = h % 12 === 0 ? 12 : h % 12
+  return `${hour12} ${suffix}`
+}
+
+export function computeSalesTimeHeatmap(
+  sales: SaleRecord[],
+  includeCost = false
+): SalesTimeHeatmap {
+  const dayBuckets = HEATMAP_DAYS.map((label) => ({
+    label,
+    ordersCount: 0,
+    unitsSold: 0,
+    revenuePaise: 0,
+    costPaise: 0,
+    hasCost: false
+  }))
+
+  const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: formatHourLabel(hour),
+    ordersCount: 0,
+    unitsSold: 0,
+    revenuePaise: 0,
+    costPaise: 0,
+    hasCost: false
+  }))
+
+  const matrixBuckets = HEATMAP_DAYS.map(() =>
+    HEATMAP_TIME_SLOTS.map((slot) => ({
+      label: slot.label,
+      ordersCount: 0,
+      unitsSold: 0,
+      revenuePaise: 0,
+      costPaise: 0,
+      hasCost: false
+    }))
+  )
+
+  let totalSalesAnalyzed = 0
+
+  for (const sale of sales) {
+    if (sale.status === 'Voided') continue
+    const dt = new Date(sale.createdAt)
+    if (Number.isNaN(dt.getTime())) continue
+
+    totalSalesAnalyzed += 1
+    const dayIndex = (dt.getDay() + 6) % 7 // Mon=0 .. Sun=6
+    const hour = dt.getHours()
+    const slotIndex = HEATMAP_TIME_SLOTS.findIndex(
+      (s) => hour >= s.startHour && hour < s.endHour
+    )
+    const resolvedSlot = slotIndex === -1 ? HEATMAP_TIME_SLOTS.length - 1 : slotIndex
+
+    const costInfo = includeCost ? getSaleCostPaise(sale) : { costPaise: 0, hasAnyCost: false }
+
+    const applyTo = (bucket: {
+      ordersCount: number
+      unitsSold: number
+      revenuePaise: number
+      costPaise: number
+      hasCost: boolean
+    }) => {
+      bucket.ordersCount += 1
+      bucket.unitsSold += sale.totalItems
+      bucket.revenuePaise += sale.totalPaise
+      if (includeCost && costInfo.hasAnyCost) {
+        bucket.hasCost = true
+        bucket.costPaise += costInfo.costPaise
+      }
+    }
+
+    applyTo(dayBuckets[dayIndex])
+    applyTo(hourBuckets[hour])
+    applyTo(matrixBuckets[dayIndex][resolvedSlot])
+  }
+
+  const maxDayRev = Math.max(0, ...dayBuckets.map((d) => d.revenuePaise))
+  const maxDayOrders = Math.max(0, ...dayBuckets.map((d) => d.ordersCount))
+  const days: TimeBucketStat[] = dayBuckets.map((d) => ({
+    label: d.label,
+    ordersCount: d.ordersCount,
+    unitsSold: d.unitsSold,
+    revenuePaise: d.revenuePaise,
+    profitPaise: includeCost && d.hasCost ? d.revenuePaise - d.costPaise : null,
+    intensity:
+      maxDayRev > 0
+        ? d.revenuePaise / maxDayRev
+        : maxDayOrders > 0
+          ? d.ordersCount / maxDayOrders
+          : 0
+  }))
+
+  const maxHourRev = Math.max(0, ...hourBuckets.map((h) => h.revenuePaise))
+  const maxHourOrders = Math.max(0, ...hourBuckets.map((h) => h.ordersCount))
+  const hours = hourBuckets.map((h) => ({
+    hour: h.hour,
+    label: h.label,
+    ordersCount: h.ordersCount,
+    unitsSold: h.unitsSold,
+    revenuePaise: h.revenuePaise,
+    profitPaise: includeCost && h.hasCost ? h.revenuePaise - h.costPaise : null,
+    intensity:
+      maxHourRev > 0
+        ? h.revenuePaise / maxHourRev
+        : maxHourOrders > 0
+          ? h.ordersCount / maxHourOrders
+          : 0
+  }))
+
+  const flatCells = matrixBuckets.flat()
+  const maxCellRev = Math.max(0, ...flatCells.map((c) => c.revenuePaise))
+  const maxCellOrders = Math.max(0, ...flatCells.map((c) => c.ordersCount))
+  const matrix: TimeBucketStat[][] = matrixBuckets.map((row) =>
+    row.map((cell) => ({
+      label: cell.label,
+      ordersCount: cell.ordersCount,
+      unitsSold: cell.unitsSold,
+      revenuePaise: cell.revenuePaise,
+      profitPaise: includeCost && cell.hasCost ? cell.revenuePaise - cell.costPaise : null,
+      intensity:
+        maxCellRev > 0
+          ? cell.revenuePaise / maxCellRev
+          : maxCellOrders > 0
+            ? cell.ordersCount / maxCellOrders
+            : 0
+    }))
+  )
+
+  let bestDay: SalesTimeHeatmap['bestDay'] = null
+  days.forEach((d, idx) => {
+    if (d.ordersCount === 0) return
+    if (
+      !bestDay ||
+      d.revenuePaise > bestDay.revenuePaise ||
+      (d.revenuePaise === bestDay.revenuePaise && d.ordersCount > bestDay.ordersCount)
+    ) {
+      bestDay = { ...d, dayIndex: idx }
+    }
+  })
+
+  let peakHour: SalesTimeHeatmap['peakHour'] = null
+  for (const h of hours) {
+    if (h.ordersCount === 0) continue
+    if (
+      !peakHour ||
+      h.revenuePaise > peakHour.revenuePaise ||
+      (h.revenuePaise === peakHour.revenuePaise && h.ordersCount > peakHour.ordersCount)
+    ) {
+      peakHour = h
+    }
+  }
+
+  let peakSlot: SalesTimeHeatmap['peakSlot'] = null
+  matrix.forEach((row, dIdx) => {
+    row.forEach((cell, sIdx) => {
+      if (cell.ordersCount === 0) return
+      if (
+        !peakSlot ||
+        cell.revenuePaise > peakSlot.revenuePaise ||
+        (cell.revenuePaise === peakSlot.revenuePaise && cell.ordersCount > peakSlot.ordersCount)
+      ) {
+        peakSlot = {
+          dayLabel: HEATMAP_DAYS[dIdx],
+          slotLabel: HEATMAP_TIME_SLOTS[sIdx].label,
+          ordersCount: cell.ordersCount,
+          revenuePaise: cell.revenuePaise
+        }
+      }
+    })
+  })
+
+  return {
+    totalSalesAnalyzed,
+    bestDay,
+    peakHour,
+    peakSlot,
+    days,
+    hours,
+    matrix
+  }
+}
+
 export function isValidPaymentMethod(value: string): value is PaymentMethod {
   return value === 'Cash' || value === 'UPI'
 }

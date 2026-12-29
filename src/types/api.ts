@@ -10,6 +10,8 @@ export type StockReason =
   | 'ManualAdjust'
   | 'SaleEdit'
 
+export type StockLossType = 'Damaged' | 'Lost' | 'Sample' | 'StallUse' | 'ManualAdjust'
+
 export interface Store {
   id: string
   name: string
@@ -115,6 +117,10 @@ export interface StockMovement {
   delta: number
   balanceAfter: number
   reason: StockReason
+  lossType?: StockLossType | null
+  costImpactPaise?: number | null
+  expenseId?: string | null
+  note?: string | null
   referenceSaleId: string | null
   createdAt: string
   isPendingSync?: boolean
@@ -187,6 +193,24 @@ export interface StoreCostSettlement {
   paymentMethod: LedgerPaymentMethod
   note: string | null
   settledAt: string
+  createdByName: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StoreCashClosing {
+  id: string
+  storeId: string
+  closingDate: string
+  openingFloatPaise: number
+  cashSalesPaise: number
+  cashExpensesPaise: number
+  cashSettlementsPaise: number
+  expectedCashPaise: number
+  countedCashPaise: number
+  variancePaise: number
+  note: string | null
+  closedAt: string
   createdByName: string
   createdAt: string
   updatedAt: string

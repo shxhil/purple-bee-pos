@@ -4,6 +4,7 @@ import type {
   SaleRecord,
   StockMovement,
   Store,
+  StoreCashClosing,
   StoreCategory,
   StoreCostSettlement,
   StoreExpense,
@@ -32,6 +33,7 @@ export interface CachedStoreSnapshot {
   expenses: StoreExpense[]
   expenseTypes: StoreExpenseType[]
   settlements: StoreCostSettlement[]
+  cashClosings: StoreCashClosing[]
   updatedAt: string
 }
 
@@ -107,6 +109,7 @@ export function readStoreCache(storeId: string): CachedStoreSnapshot {
     expenses: Array.isArray(cached?.expenses) ? cached.expenses : [],
     expenseTypes: Array.isArray(cached?.expenseTypes) ? cached.expenseTypes : [],
     settlements: Array.isArray(cached?.settlements) ? cached.settlements : [],
+    cashClosings: Array.isArray(cached?.cashClosings) ? cached.cashClosings : [],
     updatedAt: cached?.updatedAt ?? ''
   }
 }

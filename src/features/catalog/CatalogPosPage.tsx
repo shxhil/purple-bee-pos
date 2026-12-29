@@ -24,6 +24,8 @@ import { supabase } from '../../lib/supabase'
 import {
   clampCartQuantity,
   computeCartSummary,
+  computeCashChange,
+  computeCashChangeSuggestions,
   formatMoney,
   getStockStatus,
   mergeDisplayCategories,
@@ -54,6 +56,7 @@ export function CatalogPosPage() {
   const [inspectQty, setInspectQty] = useState(1)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash')
   const [discountInput, setDiscountInput] = useState('')
+  const [cashReceivedInput, setCashReceivedInput] = useState('')
   const [saleNote, setSaleNote] = useState('')
   const [saleBanner, setSaleBanner] = useState<{
     subtotalPaise?: number
@@ -89,6 +92,7 @@ export function CatalogPosPage() {
   useEffect(() => {
     setCartQuantities({})
     setDiscountInput('')
+    setCashReceivedInput('')
     setSaleNote('')
     setCheckoutOpen(false)
     setInspectItem(null)
@@ -169,6 +173,28 @@ export function CatalogPosPage() {
   const checkoutDiscountInvalid = checkoutDiscountPaise > cartSummary.totalPaise
   const checkoutFinalPaise = Math.max(0, cartSummary.totalPaise - checkoutDiscountPaise)
 
+  const cashNoteSuggestionsPaise = useMemo(
+    () =>
+      paymentMethod === 'Cash'
+        ? computeCashChangeSuggestions(checkoutFinalPaise).filter((amt) => amt > checkoutFinalPaise)
+        : [],
+    [paymentMethod, checkoutFinalPaise]
+  )
+
+  const cashReceivedPaise = useMemo(() => {
+    if (!cashReceivedInput.trim()) return null
+    const parsed = parsePriceToPaise(cashReceivedInput)
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+  }, [cashReceivedInput])
+
+  const cashChangeStatus = useMemo(
+    () =>
+      paymentMethod === 'Cash' && cashReceivedPaise !== null
+        ? computeCashChange(checkoutFinalPaise, cashReceivedPaise)
+        : null,
+    [paymentMethod, checkoutFinalPaise, cashReceivedPaise]
+  )
+
   const setItemQty = (item: CatalogItem, nextQty: number) => {
     const clamped = clampCartQuantity(nextQty, item.quantity)
     setCartQuantities((prev) => {
@@ -180,6 +206,7 @@ export function CatalogPosPage() {
       }
       if (Object.keys(copy).length === 0) {
         setDiscountInput('')
+        setCashReceivedInput('')
       }
       return copy
     })
@@ -211,6 +238,7 @@ export function CatalogPosPage() {
       setSaleBanner(res)
       setCartQuantities({})
       setDiscountInput('')
+      setCashReceivedInput('')
       setSaleNote('')
       setCheckoutError(null)
       setCheckoutOpen(false)
@@ -785,7 +813,10 @@ export function CatalogPosPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setPaymentMethod('UPI')}
+                onClick={() => {
+                  setPaymentMethod('UPI')
+                  setCashReceivedInput('')
+                }}
                 className={`flex items-center justify-center gap-2 rounded-2xl border-2 py-3 text-sm font-bold transition ${
                   paymentMethod === 'UPI'
                     ? 'border-plum-700 bg-plum-50 text-plum-900 shadow-sm'
@@ -884,6 +915,115 @@ export function CatalogPosPage() {
               {formatMoney(checkoutFinalPaise, currency)}
             </span>
           </div>
+
+          {paymentMethod === 'Cash' && checkoutFinalPaise > 0 && !checkoutDiscountInvalid && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="checkout-cash-received"
+                  className="text-xs font-bold text-emerald-950"
+                >
+                  Quick Cash Change Calculator ({currency})
+                </label>
+                <span className="text-[11px] font-semibold text-emerald-800">
+                  Bill: {formatMoney(checkoutFinalPaise, currency)}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[130px] flex-1">
+                  <input
+                    id="checkout-cash-received"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={cashReceivedInput}
+                    onChange={(e) => setCashReceivedInput(sanitizeDecimalInput(e.target.value))}
+                    onFocus={(e) => e.currentTarget.select()}
+                    placeholder="Cash given (optional)"
+                    className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-2 pr-8 text-base font-bold text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200 sm:text-sm"
+                  />
+                  {cashReceivedInput && (
+                    <button
+                      type="button"
+                      onClick={() => setCashReceivedInput('')}
+                      aria-label="Clear cash received"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:bg-emerald-50 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = checkoutFinalPaise / 100
+                      setCashReceivedInput(Number.isInteger(val) ? String(val) : val.toFixed(2))
+                    }}
+                    className={`rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
+                      cashReceivedPaise === checkoutFinalPaise
+                        ? 'border-emerald-700 bg-emerald-700 text-white'
+                        : 'border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100'
+                    }`}
+                  >
+                    Exact
+                  </button>
+                  {cashNoteSuggestionsPaise.map((amtPaise) => (
+                    <button
+                      key={amtPaise}
+                      type="button"
+                      onClick={() => {
+                        const val = amtPaise / 100
+                        setCashReceivedInput(Number.isInteger(val) ? String(val) : val.toFixed(2))
+                      }}
+                      className={`rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
+                        cashReceivedPaise === amtPaise
+                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                          : 'border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100'
+                      }`}
+                    >
+                      {formatMoney(amtPaise, currency)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {cashChangeStatus && (
+                <div
+                  className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-bold ${
+                    cashChangeStatus.shortPaise > 0
+                      ? 'border border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border border-emerald-300 bg-white text-emerald-900'
+                  }`}
+                >
+                  {cashChangeStatus.shortPaise > 0 ? (
+                    <>
+                      <span>Balance Short from Customer</span>
+                      <span className="text-sm font-extrabold text-amber-800">
+                        −{formatMoney(cashChangeStatus.shortPaise, currency)}
+                      </span>
+                    </>
+                  ) : cashChangeStatus.isExact ? (
+                    <>
+                      <span>Exact Cash Received</span>
+                      <span className="text-sm font-extrabold text-emerald-700">
+                        {formatMoney(0, currency)} change
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Return Change to Customer</span>
+                      <span className="text-base font-extrabold text-emerald-700">
+                        {formatMoney(cashChangeStatus.changePaise, currency)}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {checkoutDiscountInvalid && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700">

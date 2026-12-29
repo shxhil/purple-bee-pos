@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildExpensesCsv,
+  buildRestockShoppingText,
   buildSalesCsv,
   buildSettlementsCsv,
   buildTopSellingCsv,
   clampCartQuantity,
   computeCartSummary,
+  computeCashChange,
+  computeCashChangeSuggestions,
+  computeCashDrawerSummary,
   computeExpenseCategoryBreakdown,
+  computeRestockShoppingList,
   computeSalesBreakdown,
+  computeSalesTimeHeatmap,
   computeSaleSubtotalPaise,
   computeTopSellingItems,
   computeUnitMargin,
@@ -462,5 +468,113 @@ describe('custom category helpers', () => {
         otherPaise: 10000
       }
     ])
+  })
+
+  it('computes smart cash change note suggestions and change due', () => {
+    expect(computeCashChangeSuggestions(8500)).toEqual([9000, 10000, 20000, 50000])
+    expect(computeCashChangeSuggestions(12000)).toEqual([12000, 15000, 20000, 50000])
+    expect(computeCashChangeSuggestions(0)).toEqual([])
+
+    expect(computeCashChange(8500, 10000)).toEqual({
+      changePaise: 1500,
+      shortPaise: 0,
+      isExact: false
+    })
+    expect(computeCashChange(8500, 5000)).toEqual({
+      changePaise: 0,
+      shortPaise: 3500,
+      isExact: false
+    })
+    expect(computeCashChange(8500, 8500)).toEqual({
+      changePaise: 0,
+      shortPaise: 0,
+      isExact: true
+    })
+  })
+
+  it('calculates end-of-day expected cash drawer balance excluding UPI and respecting roles', () => {
+    const drawer = computeCashDrawerSummary({
+      openingFloatPaise: 50000,
+      sales: [
+        { status: 'Completed', paymentMethod: 'Cash', totalPaise: 30000 },
+        { status: 'Completed', paymentMethod: 'UPI', totalPaise: 40000 },
+        { status: 'Voided', paymentMethod: 'Cash', totalPaise: 10000 }
+      ],
+      expenses: [
+        { paymentMethod: 'Cash', amountPaise: 12000 },
+        { paymentMethod: 'UPI', amountPaise: 8000 }
+      ],
+      settlements: [{ paymentMethod: 'Cash', amountPaise: 15000 }],
+      includeAdminDeductions: true
+    })
+
+    expect(drawer.cashSalesPaise).toBe(30000)
+    expect(drawer.upiSalesPaise).toBe(40000)
+    expect(drawer.cashExpensesPaise).toBe(12000)
+    expect(drawer.cashSettlementsPaise).toBe(15000)
+    expect(drawer.expectedCashPaise).toBe(53000)
+  })
+
+  it('builds a prioritized low-stock shopping list and WhatsApp share text', () => {
+    const items: CatalogItem[] = [
+      { ...sampleItem, id: 'ok-1', name: 'Ok Item', quantity: 10, lowStockThreshold: 5 },
+      { ...sampleItem, id: 'low-1', name: 'Low Hair Clip', quantity: 2, lowStockThreshold: 5, costPaise: 4000 },
+      { ...sampleItem, id: 'out-1', name: 'Out Keychain', quantity: 0, lowStockThreshold: 3, costPaise: 5000 }
+    ]
+
+    const list = computeRestockShoppingList(items)
+    expect(list.map((r) => [r.item.id, r.status, r.suggestedQty, r.estCostPaise])).toEqual([
+      ['out-1', 'out', 8, 40000],
+      ['low-1', 'low', 8, 32000]
+    ])
+
+    const text = buildRestockShoppingText(list, 'Main Stall', '₹', true)
+    expect(text).toContain('*POPSPOT Restock List — Main Stall*')
+    expect(text).toContain('Out Keychain')
+    expect(text).toContain('Total to buy: 2 items · 16 pcs')
+  })
+
+  it('groups completed sales into day-of-week and peak hour heatmap', () => {
+    const tuesdayEvening = new Date(2026, 11, 29, 18, 15).toISOString() // Tue 6 PM
+    const tuesdayEvening2 = new Date(2026, 11, 29, 18, 45).toISOString() // Tue 6 PM
+    const sundayMorning = new Date(2026, 11, 27, 10, 0).toISOString() // Sun 10 AM
+
+    const makeSale = (id: string, createdAt: string, totalPaise: number, status: 'Completed' | 'Voided' = 'Completed'): SaleRecord => ({
+      id,
+      storeId: 'store-1',
+      soldByName: 'Mariyam',
+      paymentMethod: 'Cash',
+      totalPaise,
+      totalCostPaise: Math.round(totalPaise / 2),
+      totalItems: 1,
+      note: null,
+      status,
+      voidedAt: null,
+      createdAt,
+      items: []
+    })
+
+    const heatmap = computeSalesTimeHeatmap(
+      [
+        makeSale('s1', tuesdayEvening, 15000),
+        makeSale('s2', tuesdayEvening2, 20000),
+        makeSale('s3', sundayMorning, 10000),
+        makeSale('s4', sundayMorning, 99900, 'Voided')
+      ],
+      true
+    )
+
+    expect(heatmap.totalSalesAnalyzed).toBe(3)
+    expect(heatmap.bestDay?.label).toBe('Tue')
+    expect(heatmap.bestDay?.revenuePaise).toBe(35000)
+    expect(heatmap.bestDay?.profitPaise).toBe(17500)
+    expect(heatmap.peakHour?.hour).toBe(18)
+    expect(heatmap.peakHour?.ordersCount).toBe(2)
+    expect(heatmap.peakSlot).toEqual({
+      dayLabel: 'Tue',
+      slotLabel: '6p-9p',
+      ordersCount: 2,
+      revenuePaise: 35000
+    })
   })
 })

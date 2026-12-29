@@ -4,9 +4,11 @@ import {
   AlertTriangle,
   Archive,
   Camera,
+  ClipboardList,
   Copy,
   Edit3,
   ImageOff,
+  Minus,
   Package,
   PackagePlus,
   Plus,
@@ -22,6 +24,7 @@ import {
   deleteCatalogItem,
   fetchStoreCategories,
   fetchStoreItems,
+  recordStockWriteOff,
   updateCatalogItem
 } from '../../lib/posService'
 import {
@@ -31,10 +34,12 @@ import {
   getStockStatus,
   mergeDisplayCategories,
   parseOptionalCostToPaise,
-  parsePriceToPaise
+  parsePriceToPaise,
+  sanitizeDecimalInput
 } from '../../lib/validation'
-import type { CatalogItem } from '../../types/api'
+import type { CatalogItem, StockLossType } from '../../types/api'
 import { CategoryManagerModal } from '../../components/categories/CategoryManagerModal'
+import { RestockShoppingListModal } from './RestockShoppingListModal'
 import {
   Badge,
   Button,
@@ -81,8 +86,10 @@ export function InventoryPage() {
 
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
+  const [stockStatusFilter, setStockStatusFilter] = useState<'all' | 'low_out' | 'out'>('all')
   const [showArchived, setShowArchived] = useState(false)
   const [categoryModalOpen, setCategoryModalOpen] = useState(false)
+  const [restockListOpen, setRestockListOpen] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingItem, setEditingItem] = useState<CatalogItem | null>(null)
   const [form, setForm] = useState<ItemFormState>(EMPTY_FORM)
@@ -90,7 +97,13 @@ export function InventoryPage() {
   const [formError, setFormError] = useState<string | null>(null)
 
   const [restockTarget, setRestockTarget] = useState<CatalogItem | null>(null)
+  const [adjustMode, setAdjustMode] = useState<'add' | 'writeoff'>('add')
   const [restockDelta, setRestockDelta] = useState('10')
+  const [lossType, setLossType] = useState<StockLossType>('Damaged')
+  const [writeOffQty, setWriteOffQty] = useState('1')
+  const [writeOffRecordExpense, setWriteOffRecordExpense] = useState(true)
+  const [writeOffExpenseInput, setWriteOffExpenseInput] = useState('')
+  const [writeOffNote, setWriteOffNote] = useState('')
   const [restockError, setRestockError] = useState<string | null>(null)
 
   const [deleteTarget, setDeleteTarget] = useState<CatalogItem | null>(null)
@@ -143,6 +156,12 @@ export function InventoryPage() {
     const term = search.trim().toLowerCase()
     return items.filter((i) => {
       if (selectedCategory !== 'All' && i.category !== selectedCategory) return false
+      if (stockStatusFilter === 'low_out' && (!i.isActive || getStockStatus(i) === 'ok')) {
+        return false
+      }
+      if (stockStatusFilter === 'out' && (!i.isActive || getStockStatus(i) !== 'out')) {
+        return false
+      }
       if (!term) return true
       return (
         i.name.toLowerCase().includes(term) ||
@@ -150,7 +169,7 @@ export function InventoryPage() {
         (i.notes ?? '').toLowerCase().includes(term)
       )
     })
-  }, [items, search, selectedCategory])
+  }, [items, search, selectedCategory, stockStatusFilter])
 
   const stats = useMemo(() => {
     const active = items.filter((i) => i.isActive)
@@ -313,6 +332,45 @@ export function InventoryPage() {
     }
   })
 
+  const writeOffMutation = useMutation({
+    mutationFn: async (input: {
+      itemId: string
+      qtyRemoved: number
+      lossType: StockLossType
+      recordExpense: boolean
+      expensePaise: number | null
+      note: string
+    }) => recordStockWriteOff(input),
+    onSuccess: () => {
+      setRestockTarget(null)
+      setRestockError(null)
+      queryClient.invalidateQueries({ queryKey: ['items', storeId] })
+      queryClient.invalidateQueries({ queryKey: ['stock-movements', storeId] })
+      queryClient.invalidateQueries({ queryKey: ['expenses', storeId] })
+      queryClient.invalidateQueries({ queryKey: ['expense-types', storeId] })
+    },
+    onError: (err) => {
+      setRestockError(err instanceof Error ? err.message : 'Unable to record stock write-off')
+    }
+  })
+
+  const openAdjustModal = (item: CatalogItem, mode: 'add' | 'writeoff' = 'add') => {
+    setRestockTarget(item)
+    setAdjustMode(mode)
+    setRestockDelta('10')
+    setLossType('Damaged')
+    setWriteOffQty('1')
+    setWriteOffRecordExpense(true)
+    if (isAdmin && item.costPaise !== null && item.costPaise !== undefined && item.costPaise > 0) {
+      const val = item.costPaise / 100
+      setWriteOffExpenseInput(Number.isInteger(val) ? String(val) : val.toFixed(2))
+    } else {
+      setWriteOffExpenseInput('')
+    }
+    setWriteOffNote('')
+    setRestockError(null)
+  }
+
   const archiveMutation = useMutation({
     mutationFn: async (item: CatalogItem) =>
       updateCatalogItem({
@@ -379,36 +437,51 @@ export function InventoryPage() {
           </p>
         </div>
 
-        {canEdit && (
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCategoryModalOpen(true)}
-            >
-              <SlidersHorizontal className="h-4 w-4 text-plum-600" />
-              Categories
-            </Button>
-            {otherStores.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant={stats.lowCount + stats.outCount > 0 ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={() => setRestockListOpen(true)}
+          >
+            <ClipboardList className="h-4 w-4" />
+            Restock List
+            {stats.lowCount + stats.outCount > 0 && (
+              <span className="rounded-full bg-plum-900 px-1.5 py-0.5 text-[10px] font-extrabold text-honey-300">
+                {stats.lowCount + stats.outCount}
+              </span>
+            )}
+          </Button>
+          {canEdit && (
+            <>
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setSourceStoreId(otherStores[0].id)
-                  setSelectedCopyIds({})
-                  setCopyOpen(true)
-                }}
+                onClick={() => setCategoryModalOpen(true)}
               >
-                <Copy className="h-4 w-4 text-plum-600" />
-                Copy from Another Store
+                <SlidersHorizontal className="h-4 w-4 text-plum-600" />
+                Categories
               </Button>
-            )}
-            <Button size="sm" onClick={openCreateModal}>
-              <PackagePlus className="h-4 w-4" />
-              Add Item
-            </Button>
-          </div>
-        )}
+              {otherStores.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSourceStoreId(otherStores[0].id)
+                    setSelectedCopyIds({})
+                    setCopyOpen(true)
+                  }}
+                >
+                  <Copy className="h-4 w-4 text-plum-600" />
+                  Copy from Another Store
+                </Button>
+              )}
+              <Button size="sm" onClick={openCreateModal}>
+                <PackagePlus className="h-4 w-4" />
+                Add Item
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       {!canEdit && (
@@ -436,11 +509,35 @@ export function InventoryPage() {
           <div className="text-xs font-semibold text-slate-500">Total Stock Units</div>
           <div className="mt-1 text-xl font-extrabold text-slate-900">{stats.totalUnits}</div>
         </Card>
-        <Card className="p-3.5">
-          <div className="text-xs font-semibold text-slate-500">Low / Out of Stock</div>
-          <div className="mt-1 flex items-center gap-2 text-xl font-extrabold text-amber-700">
-            <span>{stats.lowCount + stats.outCount}</span>
-            {stats.outCount > 0 && <Badge tone="red">{stats.outCount} out</Badge>}
+        <Card
+          className={`p-3.5 transition ${
+            stockStatusFilter === 'low_out'
+              ? 'border-2 border-amber-500 bg-amber-50/70'
+              : 'hover:border-amber-300'
+          }`}
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() =>
+              setStockStatusFilter((prev) => (prev === 'low_out' ? 'all' : 'low_out'))
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                setStockStatusFilter((prev) => (prev === 'low_out' ? 'all' : 'low_out'))
+              }
+            }}
+            className="cursor-pointer outline-none"
+          >
+            <div className="text-xs font-semibold text-slate-500">Low / Out of Stock</div>
+            <div className="mt-1 flex items-center gap-2 text-xl font-extrabold text-amber-700">
+              <span>{stats.lowCount + stats.outCount}</span>
+              {stats.outCount > 0 && <Badge tone="red">{stats.outCount} out</Badge>}
+            </div>
+            <div className="mt-1 text-[11px] font-semibold text-plum-700">
+              {stockStatusFilter === 'low_out' ? 'Showing low items (tap to reset)' : 'Tap to filter'}
+            </div>
           </div>
         </Card>
         <Card className="p-3.5">
@@ -472,15 +569,39 @@ export function InventoryPage() {
               className="w-full rounded-xl border border-plum-200 bg-plum-50/40 py-2.5 pl-10 pr-4 text-base outline-none focus:border-plum-500 focus:bg-white sm:text-sm"
             />
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-600">
-            <input
-              type="checkbox"
-              checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
-              className="h-4 w-4 rounded border-plum-300 text-plum-700 focus:ring-plum-500"
-            />
-            Show archived items
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl border border-plum-100 bg-plum-50/50 p-0.5">
+              {(
+                [
+                  { id: 'all', label: 'All Stock' },
+                  { id: 'low_out', label: `Low & Out (${stats.lowCount + stats.outCount})` },
+                  { id: 'out', label: `Out (${stats.outCount})` }
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setStockStatusFilter(opt.id)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                    stockStatusFilter === opt.id
+                      ? 'bg-plum-800 text-honey-300'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-600">
+              <input
+                type="checkbox"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+                className="h-4 w-4 rounded border-plum-300 text-plum-700 focus:ring-plum-500"
+              />
+              Show archived items
+            </label>
+          </div>
         </div>
 
         {(availableCategories.length > 0 || canEdit) && (
@@ -571,6 +692,9 @@ export function InventoryPage() {
                           </Badge>
                         )}
                         {st === 'ok' && <Badge tone="green">{item.quantity} in stock</Badge>}
+                        <span className="text-[11px] font-medium text-slate-400">
+                          Min alert: {item.lowStockThreshold}
+                        </span>
                         {isAdmin &&
                           (item.costPaise !== null && item.costPaise !== undefined ? (
                             <Badge tone={item.pricePaise - item.costPaise >= 0 ? 'plum' : 'red'}>
@@ -593,19 +717,25 @@ export function InventoryPage() {
                 </div>
 
                 {canEdit && (
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-plum-100 pt-3">
-                    <div className="flex items-center gap-2">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-plum-100 pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         size="sm"
                         variant="secondary"
-                        onClick={() => {
-                          setRestockTarget(item)
-                          setRestockDelta('10')
-                          setRestockError(null)
-                        }}
+                        onClick={() => openAdjustModal(item, 'add')}
                       >
                         <Plus className="h-3.5 w-3.5" />
                         Restock
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={item.quantity <= 0}
+                        onClick={() => openAdjustModal(item, 'writeoff')}
+                        className="border-rose-200 text-rose-700 hover:bg-rose-50"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                        Loss / Sample
                       </Button>
                       <Button size="sm" variant="outline" onClick={() => openEditModal(item)}>
                         <Edit3 className="h-3.5 w-3.5" />
@@ -847,69 +977,300 @@ export function InventoryPage() {
         </form>
       </Modal>
 
-      {/* Quick Restock Modal */}
+      {/* Restock & Damaged / Lost / Sample Stock Write-Off Modal */}
       <Modal
         open={Boolean(restockTarget)}
         onClose={() => setRestockTarget(null)}
-        title={`Restock ${restockTarget?.name ?? ''}`}
-        subtitle={`Current stock: ${restockTarget?.quantity ?? 0} pcs`}
-        maxWidth="max-w-sm"
+        title={`Adjust Stock — ${restockTarget?.name ?? ''}`}
+        subtitle={`Current stock: ${restockTarget?.quantity ?? 0} pcs · Low alert threshold: ${
+          restockTarget?.lowStockThreshold ?? 5
+        }`}
+        maxWidth="max-w-md"
       >
         {restockTarget && (
           <div className="space-y-4">
-            <div className="grid grid-cols-4 gap-2">
-              {[5, 10, 20, 50].map((amt) => (
-                <button
-                  key={amt}
-                  type="button"
-                  onClick={() => setRestockDelta(String(amt))}
-                  className={`rounded-xl border py-2 text-xs font-bold transition ${
-                    restockDelta === String(amt)
-                      ? 'border-plum-700 bg-plum-100 text-plum-900'
-                      : 'border-plum-200 bg-white text-slate-700 hover:bg-plum-50'
-                  }`}
-                >
-                  +{amt}
-                </button>
-              ))}
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Quantity Change (use negative to subtract)
-              </label>
-              <input
-                type="number"
-                value={restockDelta}
-                onChange={(e) => setRestockDelta(e.target.value)}
-                className="w-full rounded-xl border border-plum-200 px-3.5 py-2.5 text-base font-bold outline-none focus:border-plum-500"
-              />
-            </div>
-
-            {restockError && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                {restockError}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setRestockTarget(null)}>
-                Cancel
-              </Button>
-              <Button
-                loading={restockMutation.isPending}
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-plum-100 bg-plum-50/60 p-1">
+              <button
+                type="button"
                 onClick={() => {
-                  const delta = Math.trunc(Number(restockDelta))
-                  if (!Number.isFinite(delta) || delta === 0) {
-                    setRestockError('Enter a non-zero quantity change')
-                    return
-                  }
-                  restockMutation.mutate({ itemId: restockTarget.id, delta })
+                  setAdjustMode('add')
+                  setRestockError(null)
                 }}
+                className={`rounded-lg py-2 text-xs font-bold transition ${
+                  adjustMode === 'add'
+                    ? 'bg-plum-800 text-honey-300 shadow-sm'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
               >
-                Update Stock
-              </Button>
+                + Add Stock (Restock)
+              </button>
+              <button
+                type="button"
+                disabled={restockTarget.quantity <= 0}
+                onClick={() => {
+                  setAdjustMode('writeoff')
+                  setRestockError(null)
+                }}
+                className={`rounded-lg py-2 text-xs font-bold transition disabled:opacity-40 ${
+                  adjustMode === 'writeoff'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                − Damaged / Lost / Sample
+              </button>
             </div>
+
+            {adjustMode === 'add' ? (
+              <>
+                <div className="grid grid-cols-4 gap-2">
+                  {[5, 10, 20, 50].map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setRestockDelta(String(amt))}
+                      className={`rounded-xl border py-2 text-xs font-bold transition ${
+                        restockDelta === String(amt)
+                          ? 'border-plum-700 bg-plum-100 text-plum-900'
+                          : 'border-plum-200 bg-white text-slate-700 hover:bg-plum-50'
+                      }`}
+                    >
+                      +{amt}
+                    </button>
+                  ))}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Quantity Change (use negative to subtract)
+                  </label>
+                  <input
+                    type="number"
+                    value={restockDelta}
+                    onChange={(e) => setRestockDelta(e.target.value)}
+                    className="w-full rounded-xl border border-plum-200 px-3.5 py-2.5 text-base font-bold outline-none focus:border-plum-500 sm:text-sm"
+                  />
+                </div>
+
+                {restockError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    {restockError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <Button variant="outline" onClick={() => setRestockTarget(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    loading={restockMutation.isPending}
+                    onClick={() => {
+                      const delta = Math.trunc(Number(restockDelta))
+                      if (!Number.isFinite(delta) || delta === 0) {
+                        setRestockError('Enter a non-zero quantity change')
+                        return
+                      }
+                      restockMutation.mutate({ itemId: restockTarget.id, delta })
+                    }}
+                  >
+                    Update Stock
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                    Reason for Stock Deduction
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'Damaged', label: 'Damaged / Broken' },
+                        { id: 'Lost', label: 'Lost / Shrinkage' },
+                        { id: 'Sample', label: 'Free Sample' },
+                        { id: 'StallUse', label: 'Stall Use' },
+                        { id: 'ManualAdjust', label: 'Count Fix' }
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setLossType(opt.id)
+                          setWriteOffRecordExpense(opt.id !== 'ManualAdjust')
+                        }}
+                        className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                          lossType === opt.id
+                            ? 'border-rose-700 bg-rose-600 text-white'
+                            : 'border-plum-200 bg-white text-slate-700 hover:bg-rose-50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="writeoff-qty-input"
+                      className="mb-1 block text-xs font-semibold text-slate-700"
+                    >
+                      Qty Removed (max {restockTarget.quantity})
+                    </label>
+                    <input
+                      id="writeoff-qty-input"
+                      type="number"
+                      min={1}
+                      max={restockTarget.quantity}
+                      inputMode="numeric"
+                      value={writeOffQty}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        setWriteOffQty(raw)
+                        const qtyNum = Math.max(0, Math.trunc(Number(raw) || 0))
+                        if (
+                          isAdmin &&
+                          restockTarget.costPaise !== null &&
+                          restockTarget.costPaise !== undefined &&
+                          restockTarget.costPaise > 0
+                        ) {
+                          const totalCost = (restockTarget.costPaise * qtyNum) / 100
+                          setWriteOffExpenseInput(
+                            qtyNum > 0
+                              ? Number.isInteger(totalCost)
+                                ? String(totalCost)
+                                : totalCost.toFixed(2)
+                              : ''
+                          )
+                        }
+                      }}
+                      className="w-full rounded-xl border border-plum-200 px-3 py-2 text-base font-bold outline-none focus:border-plum-500 sm:text-sm"
+                    />
+                  </div>
+
+                  {isAdmin && (
+                    <div>
+                      <label
+                        htmlFor="writeoff-expense-input"
+                        className="mb-1 block text-xs font-semibold text-slate-700"
+                      >
+                        Expense Value ({currency})
+                      </label>
+                      <input
+                        id="writeoff-expense-input"
+                        type="text"
+                        inputMode="decimal"
+                        disabled={!writeOffRecordExpense}
+                        value={writeOffExpenseInput}
+                        onChange={(e) =>
+                          setWriteOffExpenseInput(sanitizeDecimalInput(e.target.value))
+                        }
+                        onFocus={(e) => e.currentTarget.select()}
+                        placeholder={
+                          restockTarget.costPaise ? 'Auto from cost' : 'Enter cost (opt)'
+                        }
+                        className="w-full rounded-xl border border-plum-200 px-3 py-2 text-base font-bold outline-none focus:border-plum-500 disabled:bg-slate-100 sm:text-sm"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {isAdmin && (
+                  <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-950">
+                    <input
+                      type="checkbox"
+                      checked={writeOffRecordExpense}
+                      onChange={(e) => setWriteOffRecordExpense(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-amber-400 text-plum-700"
+                    />
+                    <span>
+                      <strong>Log cost loss into Manual Expenses &amp; Net Profit</strong>
+                      <span className="block text-[11px] text-amber-800">
+                        Deducts this cost automatically under Sales &amp; Reports (
+                        {lossType === 'Damaged'
+                          ? 'Damaged Stock'
+                          : lossType === 'Lost'
+                            ? 'Lost Stock'
+                            : lossType === 'Sample'
+                              ? 'Samples & Promo'
+                              : lossType === 'StallUse'
+                                ? 'Stall Supplies'
+                                : 'Other'}
+                        ).
+                      </span>
+                    </span>
+                  </label>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="writeoff-note-input"
+                    className="mb-1 block text-xs font-semibold text-slate-700"
+                  >
+                    Note (optional)
+                  </label>
+                  <input
+                    id="writeoff-note-input"
+                    type="text"
+                    value={writeOffNote}
+                    onChange={(e) => setWriteOffNote(e.target.value)}
+                    placeholder="e.g. Damaged clip latch / given as customer sample"
+                    className="w-full rounded-xl border border-plum-200 px-3.5 py-2 text-base outline-none focus:border-plum-500 sm:text-sm"
+                  />
+                </div>
+
+                {restockError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    {restockError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <Button variant="outline" onClick={() => setRestockTarget(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="danger"
+                    loading={writeOffMutation.isPending}
+                    onClick={() => {
+                      const qtyRemoved = Math.trunc(Number(writeOffQty))
+                      if (
+                        !Number.isFinite(qtyRemoved) ||
+                        qtyRemoved <= 0 ||
+                        qtyRemoved > restockTarget.quantity
+                      ) {
+                        setRestockError(
+                          `Enter a valid quantity between 1 and ${restockTarget.quantity}.`
+                        )
+                        return
+                      }
+                      let parsedExpense: number | null = null
+                      if (isAdmin && writeOffRecordExpense && writeOffExpenseInput.trim()) {
+                        const val = parsePriceToPaise(writeOffExpenseInput)
+                        if (Number.isNaN(val) || val < 0) {
+                          setRestockError('Enter a valid non-negative expense value.')
+                          return
+                        }
+                        parsedExpense = val
+                      }
+                      writeOffMutation.mutate({
+                        itemId: restockTarget.id,
+                        qtyRemoved,
+                        lossType,
+                        recordExpense: isAdmin ? writeOffRecordExpense : true,
+                        expensePaise: isAdmin ? parsedExpense : null,
+                        note: writeOffNote
+                      })
+                    }}
+                  >
+                    Deduct {Math.max(0, Math.trunc(Number(writeOffQty) || 0))} pcs
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </Modal>
@@ -1054,6 +1415,23 @@ export function InventoryPage() {
             setSelectedCategory('All')
           }
         }}
+      />
+
+      <RestockShoppingListModal
+        open={restockListOpen}
+        items={items}
+        storeId={storeId}
+        storeName={activeStore?.name ?? 'Stall'}
+        currency={currency}
+        isAdmin={isAdmin}
+        canEdit={canEdit}
+        actorName={
+          (typeof user?.user_metadata?.full_name === 'string' &&
+            user.user_metadata.full_name.trim()) ||
+          user?.email?.split('@')[0] ||
+          'Staff'
+        }
+        onClose={() => setRestockListOpen(false)}
       />
     </div>
   )

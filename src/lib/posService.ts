@@ -27,8 +27,10 @@ import type {
   LedgerPaymentMethod,
   PaymentMethod,
   SaleRecord,
+  StockLossType,
   StockMovement,
   Store,
+  StoreCashClosing,
   StoreCategory,
   StoreCostSettlement,
   StoreExpense,
@@ -969,25 +971,36 @@ export async function fetchStoreSales(
   }
 }
 
-export async function fetchStockMovements(storeId: string, limit = 80): Promise<StockMovement[]> {
+export async function fetchStockMovements(
+  storeId: string,
+  limit = 80,
+  includeAdminData = false
+): Promise<StockMovement[]> {
   const queue = readOfflineQueue(storeId)
   const cachedItems = readStoreCache(storeId).items
   const pendingMovements = buildPendingMovementRecords(cachedItems, queue)
+  const sanitizeCachedMovements = (rows: StockMovement[]) =>
+    includeAdminData ? rows : rows.map((m) => ({ ...m, costImpactPaise: null }))
+
   try {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return [...pendingMovements, ...readStoreCache(storeId).movements]
+      return [...pendingMovements, ...sanitizeCachedMovements(readStoreCache(storeId).movements)]
     }
+
+    const columns = includeAdminData
+      ? 'id, store_id, item_id, item_name_snapshot, actor_name, delta, balance_after, reason, loss_type, cost_impact_paise, expense_id, note, reference_sale_id, created_at'
+      : 'id, store_id, item_id, item_name_snapshot, actor_name, delta, balance_after, reason, loss_type, note, reference_sale_id, created_at'
 
     const { data, error } = await supabase
       .from('stock_movements')
-      .select('*')
+      .select(columns)
       .eq('store_id', storeId)
       .order('created_at', { ascending: false })
       .limit(limit)
 
     if (error) throw error
 
-    const serverMovements = (data ?? []).map((m) => ({
+    const serverMovements: StockMovement[] = ((data ?? []) as unknown as Record<string, unknown>[]).map((m) => ({
       id: String(m.id),
       storeId: String(m.store_id),
       itemId: (m.item_id as string | null) ?? null,
@@ -996,6 +1009,13 @@ export async function fetchStockMovements(storeId: string, limit = 80): Promise<
       delta: Number(m.delta),
       balanceAfter: Number(m.balance_after),
       reason: m.reason as StockMovement['reason'],
+      lossType: (m.loss_type as StockLossType | null) ?? null,
+      costImpactPaise:
+        includeAdminData && m.cost_impact_paise !== null && m.cost_impact_paise !== undefined
+          ? Number(m.cost_impact_paise)
+          : null,
+      expenseId: includeAdminData ? ((m.expense_id as string | null) ?? null) : null,
+      note: (m.note as string | null) ?? null,
       referenceSaleId: (m.reference_sale_id as string | null) ?? null,
       createdAt: String(m.created_at)
     }))
@@ -1003,9 +1023,45 @@ export async function fetchStockMovements(storeId: string, limit = 80): Promise<
     return [...pendingMovements, ...serverMovements]
   } catch (err) {
     if (isLikelyNetworkError(err)) {
-      return [...pendingMovements, ...readStoreCache(storeId).movements]
+      return [...pendingMovements, ...sanitizeCachedMovements(readStoreCache(storeId).movements)]
     }
     throw err
+  }
+}
+
+export async function recordStockWriteOff(input: {
+  itemId: string
+  qtyRemoved: number
+  lossType: StockLossType
+  recordExpense: boolean
+  expensePaise?: number | null
+  note?: string | null
+}): Promise<{
+  nextQty: number
+  expenseId: string | null
+  expensePaise: number
+  expenseCategory: string
+}> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to record damaged, lost, or sample write-offs.')
+  }
+
+  const { data, error } = await supabase.rpc('record_stock_write_off', {
+    p_item_id: input.itemId,
+    p_qty_removed: input.qtyRemoved,
+    p_loss_type: input.lossType,
+    p_record_expense: input.recordExpense,
+    p_expense_paise: input.expensePaise ?? null,
+    p_note: input.note?.trim() || null
+  })
+
+  if (error) throw error
+  const res = (data ?? {}) as Record<string, unknown>
+  return {
+    nextQty: Number(res.next_qty ?? 0),
+    expenseId: (res.expense_id as string | null) ?? null,
+    expensePaise: Number(res.expense_paise ?? 0),
+    expenseCategory: String(res.expense_category ?? 'Other')
   }
 }
 
@@ -1429,6 +1485,114 @@ export async function archiveStoreCostSettlement(settlementId: string): Promise<
     .from('store_cost_settlements')
     .update({ is_active: false, updated_at: new Date().toISOString() })
     .eq('id', settlementId)
+
+  if (error) throw error
+}
+
+function mapCashClosing(row: Record<string, unknown>): StoreCashClosing {
+  return {
+    id: String(row.id),
+    storeId: String(row.store_id),
+    closingDate: String(row.closing_date),
+    openingFloatPaise: Number(row.opening_float_paise ?? 0),
+    cashSalesPaise: Number(row.cash_sales_paise ?? 0),
+    cashExpensesPaise: Number(row.cash_expenses_paise ?? 0),
+    cashSettlementsPaise: Number(row.cash_settlements_paise ?? 0),
+    expectedCashPaise: Number(row.expected_cash_paise ?? 0),
+    countedCashPaise: Number(row.counted_cash_paise ?? 0),
+    variancePaise: Number(row.variance_paise ?? 0),
+    note: (row.note as string | null) ?? null,
+    closedAt: String(row.closed_at ?? row.created_at),
+    createdByName: String(row.created_by_name ?? 'Owner'),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at ?? row.created_at)
+  }
+}
+
+export async function fetchStoreCashClosings(
+  storeId: string,
+  includeAdminData = false
+): Promise<StoreCashClosing[]> {
+  if (!storeId || !includeAdminData) return []
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return readStoreCache(storeId).cashClosings
+    }
+
+    const { data, error } = await supabase
+      .from('store_cash_closings')
+      .select(
+        'id, store_id, closing_date, opening_float_paise, cash_sales_paise, cash_expenses_paise, cash_settlements_paise, expected_cash_paise, counted_cash_paise, variance_paise, note, closed_at, created_by_name, created_at, updated_at'
+      )
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .order('closed_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(120)
+
+    if (error) throw error
+    const mapped = (data ?? []).map((row) => mapCashClosing(row as Record<string, unknown>))
+    updateStoreCache(storeId, { cashClosings: mapped })
+    return mapped
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return readStoreCache(storeId).cashClosings
+    }
+    throw err
+  }
+}
+
+export async function createStoreCashClosing(input: {
+  storeId: string
+  userId: string
+  createdByName: string
+  closingDate: string
+  openingFloatPaise: number
+  cashSalesPaise: number
+  cashExpensesPaise: number
+  cashSettlementsPaise: number
+  expectedCashPaise: number
+  countedCashPaise: number
+  variancePaise: number
+  note?: string | null
+  closedAt?: string
+}): Promise<StoreCashClosing> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to save cash drawer reconciliation.')
+  }
+
+  const { data, error } = await supabase
+    .from('store_cash_closings')
+    .insert({
+      store_id: input.storeId,
+      created_by_user_id: input.userId,
+      created_by_name: input.createdByName.trim() || 'Owner',
+      closing_date: input.closingDate,
+      opening_float_paise: Math.max(0, Math.round(input.openingFloatPaise)),
+      cash_sales_paise: Math.max(0, Math.round(input.cashSalesPaise)),
+      cash_expenses_paise: Math.max(0, Math.round(input.cashExpensesPaise)),
+      cash_settlements_paise: Math.max(0, Math.round(input.cashSettlementsPaise)),
+      expected_cash_paise: Math.round(input.expectedCashPaise),
+      counted_cash_paise: Math.max(0, Math.round(input.countedCashPaise)),
+      variance_paise: Math.round(input.variancePaise),
+      note: input.note?.trim() || null,
+      closed_at: input.closedAt ?? new Date().toISOString(),
+      is_active: true
+    })
+    .select(
+      'id, store_id, closing_date, opening_float_paise, cash_sales_paise, cash_expenses_paise, cash_settlements_paise, expected_cash_paise, counted_cash_paise, variance_paise, note, closed_at, created_by_name, created_at, updated_at'
+    )
+    .single()
+
+  if (error) throw error
+  return mapCashClosing(data as Record<string, unknown>)
+}
+
+export async function archiveStoreCashClosing(closingId: string): Promise<void> {
+  const { error } = await supabase
+    .from('store_cash_closings')
+    .update({ is_active: false, updated_at: new Date().toISOString() })
+    .eq('id', closingId)
 
   if (error) throw error
 }
