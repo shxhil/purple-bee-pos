@@ -4,6 +4,7 @@ import {
   ArrowDownUp,
   Ban,
   Banknote,
+  ChevronRight,
   Download,
   Fuel,
   HandCoins,
@@ -11,6 +12,7 @@ import {
   Plus,
   ReceiptIndianRupee,
   RotateCcw,
+  Settings2,
   Smartphone,
   Tag,
   TrendingUp,
@@ -19,8 +21,10 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../../app/AuthContext'
 import {
+  archiveStoreExpense,
   fetchStockMovements,
   fetchStoreCostSettlements,
+  fetchStoreExpenseTypes,
   fetchStoreExpenses,
   fetchStoreItems,
   fetchStoreSales,
@@ -32,6 +36,7 @@ import {
   buildSalesCsv,
   buildSettlementsCsv,
   buildTopSellingCsv,
+  computeExpenseCategoryBreakdown,
   computeSaleSubtotalPaise,
   computeSalesBreakdown,
   computeTopSellingItems,
@@ -54,6 +59,8 @@ import {
 } from '../../components/ui/UiPrimitives'
 import { EditSaleModal } from './EditSaleModal'
 import { ExpenseModal, SettlementModal } from './ExpenseAndSettlementModals'
+import { ExpenseDetailsModal } from './ExpenseDetailsModal'
+import { ExpenseTypeManagerModal } from './ExpenseTypeManagerModal'
 
 type SalesTab = 'sales' | 'top' | 'expenses' | 'settlements' | 'voided' | 'movements'
 
@@ -88,6 +95,13 @@ export function SalesPage() {
   const [editTarget, setEditTarget] = useState<SaleRecord | null>(null)
   const [expenseModalOpen, setExpenseModalOpen] = useState(false)
   const [editingExpense, setEditingExpense] = useState<StoreExpense | null>(null)
+  const [expenseDefaultCategory, setExpenseDefaultCategory] = useState<string | undefined>(
+    undefined
+  )
+  const [expenseDetailsOpen, setExpenseDetailsOpen] = useState(false)
+  const [focusedExpense, setFocusedExpense] = useState<StoreExpense | null>(null)
+  const [expenseTypeManagerOpen, setExpenseTypeManagerOpen] = useState(false)
+  const [deleteExpenseTarget, setDeleteExpenseTarget] = useState<StoreExpense | null>(null)
   const [settlementModalOpen, setSettlementModalOpen] = useState(false)
   const [editingSettlement, setEditingSettlement] = useState<StoreCostSettlement | null>(null)
 
@@ -100,6 +114,12 @@ export function SalesPage() {
   const { data: expenses = [] } = useQuery({
     queryKey: ['expenses', storeId, isAdmin ? 'admin' : 'keeper'],
     queryFn: () => fetchStoreExpenses(storeId, isAdmin),
+    enabled: Boolean(storeId && isAdmin)
+  })
+
+  const { data: expenseTypes = [] } = useQuery({
+    queryKey: ['expense-types', storeId, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreExpenseTypes(storeId, isAdmin),
     enabled: Boolean(storeId && isAdmin)
   })
 
@@ -188,6 +208,25 @@ export function SalesPage() {
     [sales, expenses, settlements]
   )
 
+  const expenseCategoryBreakdown = useMemo(
+    () => computeExpenseCategoryBreakdown(filteredExpenses),
+    [filteredExpenses]
+  )
+
+  const dateRangeLabel =
+    dateRange === 'today'
+      ? 'Today'
+      : dateRange === 'yesterday'
+        ? 'Yesterday'
+        : dateRange === '7d'
+          ? 'Last 7 Days'
+          : 'All Time'
+
+  const resolvedFocusedExpense = useMemo(() => {
+    if (!focusedExpense) return null
+    return expenses.find((item) => item.id === focusedExpense.id) ?? focusedExpense
+  }, [focusedExpense, expenses])
+
   const filteredByPayment = useMemo(() => {
     if (paymentFilter === 'All') return filteredByDate
     return filteredByDate.filter((s) => s.paymentMethod === paymentFilter)
@@ -222,6 +261,15 @@ export function SalesPage() {
       queryClient.invalidateQueries({ queryKey: ['sales', storeId] })
       queryClient.invalidateQueries({ queryKey: ['items', storeId] })
       queryClient.invalidateQueries({ queryKey: ['stock-movements', storeId] })
+    }
+  })
+
+  const archiveExpenseMutation = useMutation({
+    mutationFn: (expenseId: string) => archiveStoreExpense(expenseId),
+    onSuccess: () => {
+      setDeleteExpenseTarget(null)
+      setFocusedExpense(null)
+      queryClient.invalidateQueries({ queryKey: ['expenses', storeId] })
     }
   })
 
@@ -440,34 +488,60 @@ export function SalesPage() {
               </div>
             </Card>
 
-            <Card className="border-orange-200/80 bg-orange-50/40 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-950">
-                  <Fuel className="h-4 w-4 text-orange-700" />
-                  Manual Expenses
+            <Card className="border-orange-200/80 bg-orange-50/40 p-4 transition hover:border-orange-400 hover:shadow-md">
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setFocusedExpense(null)
+                  setExpenseDetailsOpen(true)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setFocusedExpense(null)
+                    setExpenseDetailsOpen(true)
+                  }
+                }}
+                className="cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-plum-500"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-950">
+                    <Fuel className="h-4 w-4 text-orange-700" />
+                    Manual Expenses
+                  </div>
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-orange-100/90 px-2 py-0.5 text-[11px] font-bold text-orange-900">
+                    {breakdown.expenseCount > 0
+                      ? `${breakdown.expenseCount} ${breakdown.expenseCount === 1 ? 'entry' : 'entries'}`
+                      : 'View details'}
+                    <ChevronRight className="h-3 w-3" />
+                  </span>
                 </div>
-                {breakdown.expenseCount > 0 && (
-                  <Badge tone="neutral">
-                    {breakdown.expenseCount} entry{breakdown.expenseCount === 1 ? '' : ' entries'}
-                  </Badge>
-                )}
+                <div className="mt-1 text-2xl font-extrabold text-slate-900">
+                  {formatMoney(breakdown.totalExpensePaise, currency)}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  Tap card for detailed breakdown &amp; entries
+                </div>
               </div>
-              <div className="mt-1 text-2xl font-extrabold text-slate-900">
-                {formatMoney(breakdown.totalExpensePaise, currency)}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                Fuel charge, transport, rent &amp; other charges
-              </div>
-              <div className="mt-1.5">
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
                 <button
                   type="button"
                   onClick={() => {
                     setEditingExpense(null)
+                    setExpenseDefaultCategory(undefined)
                     setExpenseModalOpen(true)
                   }}
                   className="text-[11px] font-bold text-plum-700 hover:underline"
                 >
                   + Add Fuel / Other Expense
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpenseTypeManagerOpen(true)}
+                  className="text-[11px] font-bold text-slate-600 hover:text-plum-700 hover:underline"
+                >
+                  Customize Types
                 </button>
               </div>
             </Card>
@@ -903,7 +977,7 @@ export function SalesPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-orange-200 bg-orange-50/60 px-4 py-3">
             <div>
               <div className="text-xs font-bold text-orange-950">
-                Manual Stall Expenses ({dateRange === 'all' ? 'All Time' : dateRange})
+                Manual Stall Expenses ({dateRangeLabel})
               </div>
               <p className="text-xs text-slate-600">
                 Total deducted from Net Profit:{' '}
@@ -912,34 +986,106 @@ export function SalesPage() {
                 </strong>
               </p>
             </div>
-            <Button
-              size="sm"
-              onClick={() => {
-                setEditingExpense(null)
-                setExpenseModalOpen(true)
-              }}
-            >
-              <Plus className="h-4 w-4" />
-              Add Expense
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {filteredExpenses.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setFocusedExpense(null)
+                    setExpenseDetailsOpen(true)
+                  }}
+                >
+                  Full Breakdown
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setExpenseTypeManagerOpen(true)}
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+                Customize Types
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setEditingExpense(null)
+                  setExpenseDefaultCategory(undefined)
+                  setExpenseModalOpen(true)
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                Add Expense
+              </Button>
+            </div>
           </div>
+
+          {expenseCategoryBreakdown.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {expenseCategoryBreakdown.map((group) => (
+                <button
+                  key={group.category}
+                  type="button"
+                  onClick={() => {
+                    setFocusedExpense(null)
+                    setExpenseDetailsOpen(true)
+                  }}
+                  className="rounded-2xl border border-orange-200/80 bg-white p-3 text-left transition hover:border-orange-400 hover:shadow-sm"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-extrabold text-slate-900">
+                      {group.category}
+                    </span>
+                    <span className="text-xs font-extrabold text-rose-700">
+                      {formatMoney(group.totalPaise, currency)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-orange-100">
+                    <div
+                      className="h-full rounded-full bg-orange-500"
+                      style={{ width: `${Math.min(100, Math.max(4, group.sharePercent))}%` }}
+                    />
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>
+                      {group.entryCount} {group.entryCount === 1 ? 'entry' : 'entries'} ·{' '}
+                      {group.sharePercent}%
+                    </span>
+                    <span className="font-semibold text-orange-800">Details →</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
 
           {filteredExpenses.length === 0 ? (
             <EmptyState
               icon={<Fuel className="h-7 w-7" />}
               title="No expenses in this range"
-              description="Log fuel charges, packaging, stall rent, transport, or any other manual cost to calculate true net profit."
+              description="Log fuel charges, packaging, stall rent, transport, or customize your own expense types to calculate true net profit."
               action={
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setEditingExpense(null)
-                    setExpenseModalOpen(true)
-                  }}
-                >
-                  <Plus className="h-4 w-4" />
-                  Add First Expense
-                </Button>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setExpenseTypeManagerOpen(true)}
+                  >
+                    <Settings2 className="h-4 w-4" />
+                    Customize Types
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setEditingExpense(null)
+                      setExpenseDefaultCategory(undefined)
+                      setExpenseModalOpen(true)
+                    }}
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add First Expense
+                  </Button>
+                </div>
               }
             />
           ) : (
@@ -947,7 +1093,20 @@ export function SalesPage() {
               {filteredExpenses.map((exp) => (
                 <div
                   key={exp.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setFocusedExpense(exp)
+                    setExpenseDetailsOpen(true)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setFocusedExpense(exp)
+                      setExpenseDetailsOpen(true)
+                    }
+                  }}
+                  className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-plum-50/40"
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -960,7 +1119,8 @@ export function SalesPage() {
                         dateStyle: 'medium',
                         timeStyle: 'short'
                       })}{' '}
-                      · By {exp.createdByName}
+                      · By {exp.createdByName} ·{' '}
+                      <span className="font-semibold text-plum-700">Tap for details</span>
                     </div>
                     {exp.note && (
                       <p className="mt-1 text-xs italic text-slate-500">Note: {exp.note}</p>
@@ -974,7 +1134,8 @@ export function SalesPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation()
                         setEditingExpense(exp)
                         setExpenseModalOpen(true)
                       }}
@@ -1235,18 +1396,70 @@ export function SalesPage() {
 
       {isAdmin && user && (
         <>
+          <ExpenseDetailsModal
+            open={expenseDetailsOpen}
+            expenses={filteredExpenses}
+            focusedExpense={resolvedFocusedExpense}
+            dateRangeLabel={dateRangeLabel}
+            currency={currency}
+            onClose={() => {
+              setExpenseDetailsOpen(false)
+              setFocusedExpense(null)
+            }}
+            onFocusExpense={setFocusedExpense}
+            onAddExpense={(defaultCat) => {
+              setExpenseDetailsOpen(false)
+              setFocusedExpense(null)
+              setEditingExpense(null)
+              setExpenseDefaultCategory(defaultCat)
+              setExpenseModalOpen(true)
+            }}
+            onEditExpense={(exp) => {
+              setExpenseDetailsOpen(false)
+              setFocusedExpense(null)
+              setEditingExpense(exp)
+              setExpenseDefaultCategory(undefined)
+              setExpenseModalOpen(true)
+            }}
+            onDeleteExpense={(exp) => {
+              setExpenseDetailsOpen(false)
+              setDeleteExpenseTarget(exp)
+            }}
+            onManageTypes={() => {
+              setExpenseDetailsOpen(false)
+              setExpenseTypeManagerOpen(true)
+            }}
+          />
+
           <ExpenseModal
             open={expenseModalOpen}
             editingExpense={editingExpense}
+            expenseTypes={expenseTypes}
+            existingExpenses={expenses}
+            defaultCategory={expenseDefaultCategory}
             storeId={storeId}
             userId={user.id}
             actorName={actorName}
             currency={currency}
             dateRange={dateRange}
+            onManageTypes={() => {
+              setExpenseModalOpen(false)
+              setExpenseTypeManagerOpen(true)
+            }}
             onClose={() => {
               setExpenseModalOpen(false)
               setEditingExpense(null)
+              setExpenseDefaultCategory(undefined)
             }}
+          />
+
+          <ExpenseTypeManagerModal
+            open={expenseTypeManagerOpen}
+            storeId={storeId}
+            expenseTypes={expenseTypes}
+            expenses={expenses}
+            currency={currency}
+            onClose={() => setExpenseTypeManagerOpen(false)}
           />
 
           <SettlementModal
@@ -1265,6 +1478,23 @@ export function SalesPage() {
               setSettlementModalOpen(false)
               setEditingSettlement(null)
             }}
+          />
+
+          <ConfirmDialog
+            open={Boolean(deleteExpenseTarget)}
+            title="Delete Expense Entry?"
+            description={`Delete "${deleteExpenseTarget?.title ?? 'Expense'}" (${formatMoney(
+              deleteExpenseTarget?.amountPaise ?? 0,
+              currency
+            )})? Net profit will update immediately.`}
+            confirmLabel="Delete Expense"
+            loading={archiveExpenseMutation.isPending}
+            onConfirm={() => {
+              if (deleteExpenseTarget) {
+                archiveExpenseMutation.mutate(deleteExpenseTarget.id)
+              }
+            }}
+            onCancel={() => setDeleteExpenseTarget(null)}
           />
         </>
       )}

@@ -172,6 +172,14 @@ export interface StoreExpense {
   updatedAt: string
 }
 
+export interface StoreExpenseType {
+  id: string
+  storeId: string
+  name: string
+  sortOrder: number
+  createdAt: string
+}
+
 export interface StoreCostSettlement {
   id: string
   storeId: string

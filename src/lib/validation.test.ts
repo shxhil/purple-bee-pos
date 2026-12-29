@@ -6,6 +6,7 @@ import {
   buildTopSellingCsv,
   clampCartQuantity,
   computeCartSummary,
+  computeExpenseCategoryBreakdown,
   computeSalesBreakdown,
   computeSaleSubtotalPaise,
   computeTopSellingItems,
@@ -14,7 +15,9 @@ import {
   getStockStatus,
   isValidPaymentMethod,
   mergeDisplayCategories,
+  mergeDisplayExpenseTypes,
   normalizeCategoryName,
+  normalizeExpenseTypeName,
   normalizeJoinCode,
   parseOptionalCostToPaise,
   parsePriceToPaise,
@@ -379,5 +382,85 @@ describe('custom category helpers', () => {
       [{ category: 'snacks' }, { category: 'Stationery' }, { category: '' }]
     )
     expect(merged).toEqual(['Cold Drinks', 'Snacks', 'Stationery'])
+  })
+
+  it('normalizes and merges custom expense types with tracked expense categories', () => {
+    expect(normalizeExpenseTypeName('   ')).toBe('Other')
+    expect(normalizeExpenseTypeName('  Fuel   Charge ')).toBe('Fuel Charge')
+
+    const merged = mergeDisplayExpenseTypes(
+      [
+        { name: 'Stall Rent', sortOrder: 1 },
+        { name: 'Fuel Charge', sortOrder: 0 }
+      ],
+      [{ category: 'fuel charge' }, { category: 'Parking' }, { category: '' }]
+    )
+    expect(merged).toEqual(['Fuel Charge', 'Stall Rent', 'Parking'])
+  })
+
+  it('groups expenses by normalized type with totals, shares, and payment splits', () => {
+    const expenses: StoreExpense[] = [
+      {
+        id: 'e1',
+        storeId: 'store-1',
+        category: 'Fuel Charge',
+        title: 'Petrol',
+        amountPaise: 30000,
+        paymentMethod: 'UPI',
+        note: null,
+        incurredAt: '2026-12-28T09:00:00Z',
+        createdByName: 'Owner',
+        createdAt: '2026-12-28T09:00:00Z',
+        updatedAt: '2026-12-28T09:00:00Z'
+      },
+      {
+        id: 'e2',
+        storeId: 'store-1',
+        category: 'fuel  charge',
+        title: 'Extra petrol',
+        amountPaise: 10000,
+        paymentMethod: 'Cash',
+        note: null,
+        incurredAt: '2026-12-28T10:00:00Z',
+        createdByName: 'Owner',
+        createdAt: '2026-12-28T10:00:00Z',
+        updatedAt: '2026-12-28T10:00:00Z'
+      },
+      {
+        id: 'e3',
+        storeId: 'store-1',
+        category: 'Packaging',
+        title: 'Bags',
+        amountPaise: 10000,
+        paymentMethod: 'Other',
+        note: null,
+        incurredAt: '2026-12-28T11:00:00Z',
+        createdByName: 'Owner',
+        createdAt: '2026-12-28T11:00:00Z',
+        updatedAt: '2026-12-28T11:00:00Z'
+      }
+    ]
+
+    const breakdown = computeExpenseCategoryBreakdown(expenses)
+    expect(breakdown).toEqual([
+      {
+        category: 'Fuel Charge',
+        totalPaise: 40000,
+        entryCount: 2,
+        sharePercent: 80,
+        cashPaise: 10000,
+        upiPaise: 30000,
+        otherPaise: 0
+      },
+      {
+        category: 'Packaging',
+        totalPaise: 10000,
+        entryCount: 1,
+        sharePercent: 20,
+        cashPaise: 0,
+        upiPaise: 0,
+        otherPaise: 10000
+      }
+    ])
   })
 })

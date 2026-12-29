@@ -6,6 +6,7 @@ import type {
   StoreCategory,
   StoreCostSettlement,
   StoreExpense,
+  StoreExpenseType,
   TopSellingItem
 } from '../types/api'
 
@@ -13,9 +14,23 @@ export const ALLOWED_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp']
 export const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 export const MAX_RAW_IMAGE_BYTES = 12 * 1024 * 1024
 
+export const DEFAULT_EXPENSE_TYPES = [
+  'Fuel Charge',
+  'Transport',
+  'Packaging',
+  'Stall Rent',
+  'Food & Tea',
+  'Other'
+] as const
+
 export function normalizeCategoryName(raw: string): string {
   const cleaned = raw.trim().replace(/\s+/g, ' ')
   return cleaned || 'General'
+}
+
+export function normalizeExpenseTypeName(raw: string): string {
+  const cleaned = raw.trim().replace(/\s+/g, ' ')
+  return cleaned || 'Other'
 }
 
 export function mergeDisplayCategories(
@@ -38,6 +53,37 @@ export function mergeDisplayCategories(
 
   for (const item of items) {
     const clean = item.category?.trim()
+    if (!clean) continue
+    const key = clean.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      result.push(clean)
+    }
+  }
+
+  return result
+}
+
+export function mergeDisplayExpenseTypes(
+  customTypes: Pick<StoreExpenseType, 'name' | 'sortOrder'>[],
+  expenses: Pick<StoreExpense, 'category'>[]
+): string[] {
+  const orderedCustom = [...customTypes].sort((a, b) => a.sortOrder - b.sortOrder)
+  const seen = new Set<string>()
+  const result: string[] = []
+
+  for (const t of orderedCustom) {
+    const clean = t.name.trim().replace(/\s+/g, ' ')
+    if (!clean) continue
+    const key = clean.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      result.push(clean)
+    }
+  }
+
+  for (const exp of expenses) {
+    const clean = exp.category?.trim().replace(/\s+/g, ' ')
     if (!clean) continue
     const key = clean.toLowerCase()
     if (!seen.has(key)) {
@@ -579,6 +625,61 @@ export function buildSettlementsCsv(
   )
 
   return [header, ...rows].join('\n')
+}
+
+export interface ExpenseCategoryBreakdown {
+  category: string
+  totalPaise: number
+  entryCount: number
+  sharePercent: number
+  cashPaise: number
+  upiPaise: number
+  otherPaise: number
+}
+
+export function computeExpenseCategoryBreakdown(
+  expenses: StoreExpense[]
+): ExpenseCategoryBreakdown[] {
+  const grouped = new Map<string, ExpenseCategoryBreakdown>()
+  let totalAllPaise = 0
+
+  for (const exp of expenses) {
+    const clean = normalizeExpenseTypeName(exp.category)
+    const key = clean.toLowerCase()
+    const amount = Math.max(0, exp.amountPaise)
+    totalAllPaise += amount
+
+    const existing = grouped.get(key)
+    const cash = exp.paymentMethod === 'Cash' ? amount : 0
+    const upi = exp.paymentMethod === 'UPI' ? amount : 0
+    const other = exp.paymentMethod !== 'Cash' && exp.paymentMethod !== 'UPI' ? amount : 0
+
+    if (existing) {
+      existing.totalPaise += amount
+      existing.entryCount += 1
+      existing.cashPaise += cash
+      existing.upiPaise += upi
+      existing.otherPaise += other
+    } else {
+      grouped.set(key, {
+        category: clean,
+        totalPaise: amount,
+        entryCount: 1,
+        sharePercent: 0,
+        cashPaise: cash,
+        upiPaise: upi,
+        otherPaise: other
+      })
+    }
+  }
+
+  return Array.from(grouped.values())
+    .map((entry) => ({
+      ...entry,
+      sharePercent:
+        totalAllPaise > 0 ? Math.round((entry.totalPaise / totalAllPaise) * 1000) / 10 : 0
+    }))
+    .sort((a, b) => b.totalPaise - a.totalPaise || a.category.localeCompare(b.category))
 }
 
 export function isValidPaymentMethod(value: string): value is PaymentMethod {

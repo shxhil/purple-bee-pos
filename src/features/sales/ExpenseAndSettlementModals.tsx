@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Fuel, HandCoins, Trash2 } from 'lucide-react'
+import { Fuel, HandCoins, Settings2, Trash2 } from 'lucide-react'
 import {
   archiveStoreCostSettlement,
   archiveStoreExpense,
@@ -9,18 +9,21 @@ import {
   updateStoreCostSettlement,
   updateStoreExpense
 } from '../../lib/posService'
-import { formatMoney, parsePriceToPaise, sanitizeDecimalInput } from '../../lib/validation'
-import type { LedgerPaymentMethod, StoreCostSettlement, StoreExpense } from '../../types/api'
+import {
+  DEFAULT_EXPENSE_TYPES,
+  formatMoney,
+  mergeDisplayExpenseTypes,
+  normalizeExpenseTypeName,
+  parsePriceToPaise,
+  sanitizeDecimalInput
+} from '../../lib/validation'
+import type {
+  LedgerPaymentMethod,
+  StoreCostSettlement,
+  StoreExpense,
+  StoreExpenseType
+} from '../../types/api'
 import { Button, Modal } from '../../components/ui/UiPrimitives'
-
-const EXPENSE_PRESET_CATEGORIES = [
-  'Fuel Charge',
-  'Transport',
-  'Packaging',
-  'Stall Rent',
-  'Food & Tea',
-  'Other'
-]
 
 function toLocalDateInput(date: Date): string {
   const year = date.getFullYear()
@@ -58,25 +61,38 @@ function paiseToInput(paise: number): string {
 interface ExpenseModalProps {
   open: boolean
   editingExpense: StoreExpense | null
+  expenseTypes?: StoreExpenseType[]
+  existingExpenses?: StoreExpense[]
+  defaultCategory?: string
   storeId: string
   userId: string
   actorName: string
   currency: string
   dateRange: 'today' | 'yesterday' | '7d' | 'all'
+  onManageTypes?: () => void
   onClose: () => void
 }
 
 export function ExpenseModal({
   open,
   editingExpense,
+  expenseTypes = [],
+  existingExpenses = [],
+  defaultCategory,
   storeId,
   userId,
   actorName,
   currency,
   dateRange,
+  onManageTypes,
   onClose
 }: ExpenseModalProps) {
   const queryClient = useQueryClient()
+
+  const typeOptions = useMemo(() => {
+    const merged = mergeDisplayExpenseTypes(expenseTypes, existingExpenses)
+    return merged.length > 0 ? merged : [...DEFAULT_EXPENSE_TYPES]
+  }, [expenseTypes, existingExpenses])
 
   const [category, setCategory] = useState('Fuel Charge')
   const [title, setTitle] = useState('')
@@ -96,7 +112,7 @@ export function ExpenseModal({
       setDateInput(toLocalDateInput(new Date(editingExpense.incurredAt)))
       setNote(editingExpense.note ?? '')
     } else {
-      setCategory('Fuel Charge')
+      setCategory(defaultCategory || typeOptions[0] || 'Other')
       setTitle('')
       setAmountInput('')
       setPaymentMethod('Cash')
@@ -104,7 +120,7 @@ export function ExpenseModal({
       setNote('')
     }
     setError(null)
-  }, [open, editingExpense, dateRange])
+  }, [open, editingExpense, dateRange, defaultCategory])
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -113,7 +129,7 @@ export function ExpenseModal({
       if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
         throw new Error('Please enter an expense amount greater than zero.')
       }
-      const cleanCategory = category.trim() || 'Other'
+      const cleanCategory = normalizeExpenseTypeName(category)
       const cleanTitle = title.trim() || cleanCategory
       const incurredAt = dateInputToIso(dateInput)
 
@@ -143,6 +159,7 @@ export function ExpenseModal({
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['expenses', storeId] })
+      queryClient.invalidateQueries({ queryKey: ['expense-types', storeId] })
       onClose()
     },
     onError: (err) => {
@@ -180,31 +197,58 @@ export function ExpenseModal({
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-            Expense Type
-          </label>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label
+              htmlFor="expense-type-input"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Expense Type
+            </label>
+            {onManageTypes && (
+              <button
+                type="button"
+                onClick={onManageTypes}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-plum-700 hover:underline"
+              >
+                <Settings2 className="h-3 w-3" />
+                Add / Edit Types
+              </button>
+            )}
+          </div>
           <div className="flex flex-wrap gap-1.5">
-            {EXPENSE_PRESET_CATEGORIES.map((preset) => (
+            {typeOptions.map((preset) => (
               <button
                 key={preset}
                 type="button"
                 onClick={() => {
                   setCategory(preset)
-                  if (!title.trim() || EXPENSE_PRESET_CATEGORIES.includes(title.trim())) {
+                  if (
+                    !title.trim() ||
+                    typeOptions.some((opt) => opt.toLowerCase() === title.trim().toLowerCase())
+                  ) {
                     setTitle(preset === 'Other' ? '' : preset)
                   }
                 }}
                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
-                  category === preset
+                  category.trim().toLowerCase() === preset.toLowerCase()
                     ? 'border-plum-700 bg-plum-900 text-honey-300'
                     : 'border-plum-200 bg-plum-50/70 text-slate-700 hover:bg-plum-100'
                 }`}
               >
-                {preset === 'Fuel Charge' && <Fuel className="h-3 w-3" />}
+                {preset.toLowerCase().includes('fuel') && <Fuel className="h-3 w-3" />}
                 {preset}
               </button>
             ))}
           </div>
+          <input
+            id="expense-type-input"
+            type="text"
+            maxLength={40}
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            placeholder="Or type a custom expense type (auto-saved)..."
+            className="mt-2 w-full rounded-xl border border-plum-200 bg-white px-3.5 py-2 text-base text-slate-800 outline-none focus:border-plum-500 focus:ring-2 focus:ring-plum-200 sm:text-sm"
+          />
         </div>
 
         <div>

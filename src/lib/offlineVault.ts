@@ -6,7 +6,8 @@ import type {
   Store,
   StoreCategory,
   StoreCostSettlement,
-  StoreExpense
+  StoreExpense,
+  StoreExpenseType
 } from '../types/api'
 
 const AUTH_SNAPSHOT_KEY = 'pb_auth_snapshot_v1'
@@ -29,6 +30,7 @@ export interface CachedStoreSnapshot {
   sales: SaleRecord[]
   movements: StockMovement[]
   expenses: StoreExpense[]
+  expenseTypes: StoreExpenseType[]
   settlements: StoreCostSettlement[]
   updatedAt: string
 }
@@ -103,6 +105,7 @@ export function readStoreCache(storeId: string): CachedStoreSnapshot {
     sales: Array.isArray(cached?.sales) ? cached.sales : [],
     movements: Array.isArray(cached?.movements) ? cached.movements : [],
     expenses: Array.isArray(cached?.expenses) ? cached.expenses : [],
+    expenseTypes: Array.isArray(cached?.expenseTypes) ? cached.expenseTypes : [],
     settlements: Array.isArray(cached?.settlements) ? cached.settlements : [],
     updatedAt: cached?.updatedAt ?? ''
   }

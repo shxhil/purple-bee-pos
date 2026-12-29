@@ -21,7 +21,7 @@ import {
   updatePendingOfflineSale,
   updateStoreCache
 } from './offlineVault'
-import { normalizeCategoryName } from './validation'
+import { normalizeCategoryName, normalizeExpenseTypeName } from './validation'
 import type {
   CatalogItem,
   LedgerPaymentMethod,
@@ -32,6 +32,7 @@ import type {
   StoreCategory,
   StoreCostSettlement,
   StoreExpense,
+  StoreExpenseType,
   StoreMember,
   StoreRole
 } from '../types/api'
@@ -1169,13 +1170,14 @@ export async function createStoreExpense(input: {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('Please connect to the internet to record an expense.')
   }
+  const cleanCategory = normalizeExpenseTypeName(input.category)
   const { data, error } = await supabase
     .from('store_expenses')
     .insert({
       store_id: input.storeId,
       created_by_user_id: input.userId,
       created_by_name: input.createdByName.trim() || 'Owner',
-      category: input.category.trim() || 'Other',
+      category: cleanCategory,
       title: input.title.trim(),
       amount_paise: input.amountPaise,
       payment_method: input.paymentMethod,
@@ -1189,6 +1191,7 @@ export async function createStoreExpense(input: {
     .single()
 
   if (error) throw error
+  void ensureStoreExpenseType(input.storeId, cleanCategory).catch(() => null)
   return mapExpense(data as Record<string, unknown>)
 }
 
@@ -1201,10 +1204,11 @@ export async function updateStoreExpense(input: {
   note?: string | null
   incurredAt: string
 }): Promise<StoreExpense> {
+  const cleanCategory = normalizeExpenseTypeName(input.category)
   const { data, error } = await supabase
     .from('store_expenses')
     .update({
-      category: input.category.trim() || 'Other',
+      category: cleanCategory,
       title: input.title.trim(),
       amount_paise: input.amountPaise,
       payment_method: input.paymentMethod,
@@ -1219,7 +1223,11 @@ export async function updateStoreExpense(input: {
     .single()
 
   if (error) throw error
-  return mapExpense(data as Record<string, unknown>)
+  const mapped = mapExpense(data as Record<string, unknown>)
+  if (mapped.storeId) {
+    void ensureStoreExpenseType(mapped.storeId, cleanCategory).catch(() => null)
+  }
+  return mapped
 }
 
 export async function archiveStoreExpense(expenseId: string): Promise<void> {
@@ -1228,6 +1236,99 @@ export async function archiveStoreExpense(expenseId: string): Promise<void> {
     .update({ is_active: false, updated_at: new Date().toISOString() })
     .eq('id', expenseId)
 
+  if (error) throw error
+}
+
+export async function fetchStoreExpenseTypes(
+  storeId: string,
+  includeAdminData = false
+): Promise<StoreExpenseType[]> {
+  if (!storeId || !includeAdminData) return []
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return readStoreCache(storeId).expenseTypes
+    }
+
+    const { data, error } = await supabase
+      .from('store_expense_types')
+      .select('id, store_id, name, sort_order, created_at')
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true })
+      .order('name', { ascending: true })
+
+    if (error) throw error
+    const types = (data ?? []).map((row) => ({
+      id: String(row.id),
+      storeId: String(row.store_id),
+      name: String(row.name),
+      sortOrder: Number(row.sort_order ?? 0),
+      createdAt: String(row.created_at)
+    }))
+    updateStoreCache(storeId, { expenseTypes: types })
+    return types
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return readStoreCache(storeId).expenseTypes
+    }
+    throw err
+  }
+}
+
+export async function ensureStoreExpenseType(storeId: string, name: string): Promise<string> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to add an expense type.')
+  }
+  const clean = normalizeExpenseTypeName(name)
+  const { data, error } = await supabase.rpc('ensure_store_expense_type', {
+    p_store_id: storeId,
+    p_name: clean
+  })
+  if (error) throw error
+  return String(data)
+}
+
+export async function renameStoreExpenseType(
+  expenseTypeId: string,
+  newName: string
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to rename an expense type.')
+  }
+  const clean = normalizeExpenseTypeName(newName)
+  const { error } = await supabase.rpc('rename_store_expense_type', {
+    p_expense_type_id: expenseTypeId,
+    p_new_name: clean
+  })
+  if (error) throw error
+}
+
+export async function reorderStoreExpenseTypes(
+  storeId: string,
+  orderedIds: string[]
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to reorder expense types.')
+  }
+  const { error } = await supabase.rpc('reorder_store_expense_types', {
+    p_store_id: storeId,
+    p_ordered_ids: orderedIds
+  })
+  if (error) throw error
+}
+
+export async function deleteStoreExpenseType(input: {
+  expenseTypeId: string
+  reassignTo?: string
+}): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to remove an expense type.')
+  }
+  const cleanTarget = input.reassignTo ? normalizeExpenseTypeName(input.reassignTo) : null
+  const { error } = await supabase.rpc('delete_store_expense_type', {
+    p_expense_type_id: input.expenseTypeId,
+    p_reassign_to: cleanTarget
+  })
   if (error) throw error
 }
 
