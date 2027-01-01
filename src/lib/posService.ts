@@ -23,6 +23,7 @@ import {
 } from './offlineVault'
 import { normalizeCategoryName, normalizeExpenseTypeName } from './validation'
 import type {
+  CashMovementType,
   CatalogItem,
   LedgerPaymentMethod,
   PaymentMethod,
@@ -31,6 +32,7 @@ import type {
   StockMovement,
   Store,
   StoreCashClosing,
+  StoreCashMovement,
   StoreCategory,
   StoreCostSettlement,
   StoreExpense,
@@ -1498,6 +1500,8 @@ function mapCashClosing(row: Record<string, unknown>): StoreCashClosing {
     cashSalesPaise: Number(row.cash_sales_paise ?? 0),
     cashExpensesPaise: Number(row.cash_expenses_paise ?? 0),
     cashSettlementsPaise: Number(row.cash_settlements_paise ?? 0),
+    ownerCashInPaise: Number(row.owner_cash_in_paise ?? 0),
+    ownerCashOutPaise: Number(row.owner_cash_out_paise ?? 0),
     expectedCashPaise: Number(row.expected_cash_paise ?? 0),
     countedCashPaise: Number(row.counted_cash_paise ?? 0),
     variancePaise: Number(row.variance_paise ?? 0),
@@ -1522,7 +1526,7 @@ export async function fetchStoreCashClosings(
     const { data, error } = await supabase
       .from('store_cash_closings')
       .select(
-        'id, store_id, closing_date, opening_float_paise, cash_sales_paise, cash_expenses_paise, cash_settlements_paise, expected_cash_paise, counted_cash_paise, variance_paise, note, closed_at, created_by_name, created_at, updated_at'
+        'id, store_id, closing_date, opening_float_paise, cash_sales_paise, cash_expenses_paise, cash_settlements_paise, owner_cash_in_paise, owner_cash_out_paise, expected_cash_paise, counted_cash_paise, variance_paise, note, closed_at, created_by_name, created_at, updated_at'
       )
       .eq('store_id', storeId)
       .eq('is_active', true)
@@ -1551,6 +1555,8 @@ export async function createStoreCashClosing(input: {
   cashSalesPaise: number
   cashExpensesPaise: number
   cashSettlementsPaise: number
+  ownerCashInPaise?: number
+  ownerCashOutPaise?: number
   expectedCashPaise: number
   countedCashPaise: number
   variancePaise: number
@@ -1572,6 +1578,8 @@ export async function createStoreCashClosing(input: {
       cash_sales_paise: Math.max(0, Math.round(input.cashSalesPaise)),
       cash_expenses_paise: Math.max(0, Math.round(input.cashExpensesPaise)),
       cash_settlements_paise: Math.max(0, Math.round(input.cashSettlementsPaise)),
+      owner_cash_in_paise: Math.max(0, Math.round(input.ownerCashInPaise ?? 0)),
+      owner_cash_out_paise: Math.max(0, Math.round(input.ownerCashOutPaise ?? 0)),
       expected_cash_paise: Math.round(input.expectedCashPaise),
       counted_cash_paise: Math.max(0, Math.round(input.countedCashPaise)),
       variance_paise: Math.round(input.variancePaise),
@@ -1580,7 +1588,7 @@ export async function createStoreCashClosing(input: {
       is_active: true
     })
     .select(
-      'id, store_id, closing_date, opening_float_paise, cash_sales_paise, cash_expenses_paise, cash_settlements_paise, expected_cash_paise, counted_cash_paise, variance_paise, note, closed_at, created_by_name, created_at, updated_at'
+      'id, store_id, closing_date, opening_float_paise, cash_sales_paise, cash_expenses_paise, cash_settlements_paise, owner_cash_in_paise, owner_cash_out_paise, expected_cash_paise, counted_cash_paise, variance_paise, note, closed_at, created_by_name, created_at, updated_at'
     )
     .single()
 
@@ -1593,6 +1601,127 @@ export async function archiveStoreCashClosing(closingId: string): Promise<void> 
     .from('store_cash_closings')
     .update({ is_active: false, updated_at: new Date().toISOString() })
     .eq('id', closingId)
+
+  if (error) throw error
+}
+
+function mapCashMovement(row: Record<string, unknown>): StoreCashMovement {
+  return {
+    id: String(row.id),
+    storeId: String(row.store_id),
+    movementType: (row.movement_type as CashMovementType) === 'CashIn' ? 'CashIn' : 'CashOut',
+    amountPaise: Number(row.amount_paise ?? 0),
+    title: String(row.title ?? 'Owner Cash'),
+    note: (row.note as string | null) ?? null,
+    occurredAt: String(row.occurred_at ?? row.created_at),
+    createdByName: String(row.created_by_name ?? 'Owner'),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at ?? row.created_at)
+  }
+}
+
+export async function fetchStoreCashMovements(
+  storeId: string,
+  includeAdminData = false
+): Promise<StoreCashMovement[]> {
+  if (!storeId || !includeAdminData) return []
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return readStoreCache(storeId).cashMovements
+    }
+
+    const { data, error } = await supabase
+      .from('store_cash_movements')
+      .select(
+        'id, store_id, movement_type, amount_paise, title, note, occurred_at, created_by_name, created_at, updated_at'
+      )
+      .eq('store_id', storeId)
+      .eq('is_active', true)
+      .order('occurred_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(200)
+
+    if (error) throw error
+    const mapped = (data ?? []).map((row) => mapCashMovement(row as Record<string, unknown>))
+    updateStoreCache(storeId, { cashMovements: mapped })
+    return mapped
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return readStoreCache(storeId).cashMovements
+    }
+    throw err
+  }
+}
+
+export async function createStoreCashMovement(input: {
+  storeId: string
+  userId: string
+  createdByName: string
+  movementType: CashMovementType
+  amountPaise: number
+  title: string
+  note?: string | null
+  occurredAt: string
+}): Promise<StoreCashMovement> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Please connect to the internet to record cash taken or added.')
+  }
+
+  const { data, error } = await supabase
+    .from('store_cash_movements')
+    .insert({
+      store_id: input.storeId,
+      created_by_user_id: input.userId,
+      created_by_name: input.createdByName.trim() || 'Owner',
+      movement_type: input.movementType,
+      amount_paise: Math.max(1, Math.round(input.amountPaise)),
+      title: input.title.trim() || (input.movementType === 'CashOut' ? 'Personal withdrawal' : 'Cash added'),
+      note: input.note?.trim() || null,
+      occurred_at: input.occurredAt,
+      is_active: true
+    })
+    .select(
+      'id, store_id, movement_type, amount_paise, title, note, occurred_at, created_by_name, created_at, updated_at'
+    )
+    .single()
+
+  if (error) throw error
+  return mapCashMovement(data as Record<string, unknown>)
+}
+
+export async function updateStoreCashMovement(input: {
+  movementId: string
+  movementType: CashMovementType
+  amountPaise: number
+  title: string
+  note?: string | null
+  occurredAt: string
+}): Promise<StoreCashMovement> {
+  const { data, error } = await supabase
+    .from('store_cash_movements')
+    .update({
+      movement_type: input.movementType,
+      amount_paise: Math.max(1, Math.round(input.amountPaise)),
+      title: input.title.trim() || (input.movementType === 'CashOut' ? 'Personal withdrawal' : 'Cash added'),
+      note: input.note?.trim() || null,
+      occurred_at: input.occurredAt,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', input.movementId)
+    .select(
+      'id, store_id, movement_type, amount_paise, title, note, occurred_at, created_by_name, created_at, updated_at'
+    )
+    .single()
+
+  if (error) throw error
+  return mapCashMovement(data as Record<string, unknown>)
+}
+
+export async function archiveStoreCashMovement(movementId: string): Promise<void> {
+  const { error } = await supabase
+    .from('store_cash_movements')
+    .update({ is_active: false, updated_at: new Date().toISOString() })
+    .eq('id', movementId)
 
   if (error) throw error
 }

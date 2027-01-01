@@ -3,6 +3,7 @@ import type {
   CatalogItem,
   PaymentMethod,
   SaleRecord,
+  StoreCashMovement,
   StoreCategory,
   StoreCostSettlement,
   StoreExpense,
@@ -724,6 +725,7 @@ export function computeCashDrawerSummary(input: {
   sales: Pick<SaleRecord, 'status' | 'paymentMethod' | 'totalPaise'>[]
   expenses?: Pick<StoreExpense, 'paymentMethod' | 'amountPaise'>[]
   settlements?: Pick<StoreCostSettlement, 'paymentMethod' | 'amountPaise'>[]
+  cashMovements?: Pick<StoreCashMovement, 'movementType' | 'amountPaise'>[]
   includeAdminDeductions?: boolean
 }): {
   openingFloatPaise: number
@@ -731,6 +733,8 @@ export function computeCashDrawerSummary(input: {
   upiSalesPaise: number
   cashExpensesPaise: number
   cashSettlementsPaise: number
+  ownerCashInPaise: number
+  ownerCashOutPaise: number
   expectedCashPaise: number
 } {
   const openingFloatPaise = Math.max(0, Math.round(input.openingFloatPaise || 0))
@@ -745,6 +749,8 @@ export function computeCashDrawerSummary(input: {
 
   let cashExpensesPaise = 0
   let cashSettlementsPaise = 0
+  let ownerCashInPaise = 0
+  let ownerCashOutPaise = 0
   if (input.includeAdminDeductions) {
     for (const e of input.expenses ?? []) {
       if (e.paymentMethod === 'Cash') cashExpensesPaise += Math.max(0, e.amountPaise)
@@ -752,10 +758,20 @@ export function computeCashDrawerSummary(input: {
     for (const st of input.settlements ?? []) {
       if (st.paymentMethod === 'Cash') cashSettlementsPaise += Math.max(0, st.amountPaise)
     }
+    for (const mv of input.cashMovements ?? []) {
+      const amt = Math.max(0, mv.amountPaise)
+      if (mv.movementType === 'CashIn') ownerCashInPaise += amt
+      else if (mv.movementType === 'CashOut') ownerCashOutPaise += amt
+    }
   }
 
   const expectedCashPaise =
-    openingFloatPaise + cashSalesPaise - cashExpensesPaise - cashSettlementsPaise
+    openingFloatPaise +
+    cashSalesPaise +
+    ownerCashInPaise -
+    cashExpensesPaise -
+    cashSettlementsPaise -
+    ownerCashOutPaise
 
   return {
     openingFloatPaise,
@@ -763,6 +779,8 @@ export function computeCashDrawerSummary(input: {
     upiSalesPaise,
     cashExpensesPaise,
     cashSettlementsPaise,
+    ownerCashInPaise,
+    ownerCashOutPaise,
     expectedCashPaise
   }
 }

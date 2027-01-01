@@ -20,6 +20,9 @@ interface CashDrawerModalProps {
   cashSalesPaise: number
   cashExpensesPaise: number
   cashSettlementsPaise: number
+  ownerCashInPaise?: number
+  ownerCashOutPaise?: number
+  onOpenOwnerCash?: () => void
   onClose: () => void
 }
 
@@ -56,6 +59,9 @@ export function CashDrawerModal({
   cashSalesPaise,
   cashExpensesPaise,
   cashSettlementsPaise,
+  ownerCashInPaise = 0,
+  ownerCashOutPaise = 0,
+  onOpenOwnerCash,
   onClose
 }: CashDrawerModalProps) {
   const queryClient = useQueryClient()
@@ -90,8 +96,21 @@ export function CashDrawerModal({
   }, [openingInput])
 
   const expectedCashPaise = useMemo(
-    () => openingFloatPaise + cashSalesPaise - cashExpensesPaise - cashSettlementsPaise,
-    [openingFloatPaise, cashSalesPaise, cashExpensesPaise, cashSettlementsPaise]
+    () =>
+      openingFloatPaise +
+      cashSalesPaise +
+      ownerCashInPaise -
+      cashExpensesPaise -
+      cashSettlementsPaise -
+      ownerCashOutPaise,
+    [
+      openingFloatPaise,
+      cashSalesPaise,
+      ownerCashInPaise,
+      cashExpensesPaise,
+      cashSettlementsPaise,
+      ownerCashOutPaise
+    ]
   )
 
   const countedCashPaise = useMemo(() => {
@@ -138,6 +157,8 @@ export function CashDrawerModal({
         cashSalesPaise,
         cashExpensesPaise,
         cashSettlementsPaise,
+        ownerCashInPaise,
+        ownerCashOutPaise,
         expectedCashPaise,
         countedCashPaise,
         variancePaise: variance,
@@ -209,6 +230,15 @@ export function CashDrawerModal({
             </span>
           </div>
 
+          {ownerCashInPaise > 0 && (
+            <div className="flex items-center justify-between text-slate-700">
+              <span>+ Owner Cash Added (Change / Top-up)</span>
+              <span className="font-bold text-emerald-700">
+                +{formatMoney(ownerCashInPaise, currency)}
+              </span>
+            </div>
+          )}
+
           <div className="flex items-center justify-between text-slate-700">
             <span>− Cash Manual Expenses</span>
             <span className="font-bold text-rose-700">
@@ -222,6 +252,30 @@ export function CashDrawerModal({
               −{formatMoney(cashSettlementsPaise, currency)}
             </span>
           </div>
+
+          {ownerCashOutPaise > 0 && (
+            <div className="flex items-center justify-between text-slate-700">
+              <span>− Cash Taken by Owner (Personal / Home)</span>
+              <span className="font-bold text-rose-700">
+                −{formatMoney(ownerCashOutPaise, currency)}
+              </span>
+            </div>
+          )}
+
+          {onOpenOwnerCash && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose()
+                  onOpenOwnerCash()
+                }}
+                className="text-[11px] font-bold text-plum-700 hover:underline"
+              >
+                ± Took personal cash or added change? Record first →
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center justify-between border-t border-emerald-200 pt-2 text-sm font-extrabold text-slate-900">
             <span>Expected Cash in Box</span>

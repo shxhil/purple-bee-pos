@@ -27,6 +27,7 @@ import {
   archiveStoreExpense,
   fetchStockMovements,
   fetchStoreCashClosings,
+  fetchStoreCashMovements,
   fetchStoreCostSettlements,
   fetchStoreExpenseTypes,
   fetchStoreExpenses,
@@ -49,10 +50,12 @@ import {
   getSaleCostPaise
 } from '../../lib/validation'
 import type {
+  CashMovementType,
   PaymentMethod,
   SaleRecord,
   StockLossType,
   StoreCashClosing,
+  StoreCashMovement,
   StoreCostSettlement,
   StoreExpense
 } from '../../types/api'
@@ -65,6 +68,7 @@ import {
   PageLoader
 } from '../../components/ui/UiPrimitives'
 import { CashDrawerModal } from './CashDrawerModal'
+import { CashOwnerMovementModal } from './CashOwnerMovementModal'
 import { EditSaleModal } from './EditSaleModal'
 import { ExpenseModal, SettlementModal } from './ExpenseAndSettlementModals'
 import { ExpenseDetailsModal } from './ExpenseDetailsModal'
@@ -131,6 +135,9 @@ export function SalesPage() {
   const [editingSettlement, setEditingSettlement] = useState<StoreCostSettlement | null>(null)
   const [cashDrawerOpen, setCashDrawerOpen] = useState(false)
   const [deleteClosingTarget, setDeleteClosingTarget] = useState<StoreCashClosing | null>(null)
+  const [ownerCashModalOpen, setOwnerCashModalOpen] = useState(false)
+  const [editingOwnerCash, setEditingOwnerCash] = useState<StoreCashMovement | null>(null)
+  const [ownerCashDefaultType, setOwnerCashDefaultType] = useState<CashMovementType>('CashOut')
 
   const { data: sales = [], isLoading } = useQuery({
     queryKey: ['sales', storeId, isAdmin ? 'admin' : 'keeper'],
@@ -159,6 +166,12 @@ export function SalesPage() {
   const { data: cashClosings = [] } = useQuery({
     queryKey: ['cash-closings', storeId, isAdmin ? 'admin' : 'keeper'],
     queryFn: () => fetchStoreCashClosings(storeId, isAdmin),
+    enabled: Boolean(storeId && isAdmin)
+  })
+
+  const { data: cashMovements = [] } = useQuery({
+    queryKey: ['cash-movements', storeId, isAdmin ? 'admin' : 'keeper'],
+    queryFn: () => fetchStoreCashMovements(storeId, isAdmin),
     enabled: Boolean(storeId && isAdmin)
   })
 
@@ -196,6 +209,7 @@ export function SalesPage() {
     filteredExpenses,
     filteredSettlements,
     filteredCashClosings,
+    filteredCashMovements,
     yesterdayCompletedCount,
     weekCompletedCount
   } = useMemo(() => {
@@ -228,10 +242,11 @@ export function SalesPage() {
       filteredExpenses: expenses.filter((exp) => inRange(exp.incurredAt)),
       filteredSettlements: settlements.filter((settle) => inRange(settle.settledAt)),
       filteredCashClosings: cashClosings.filter((closing) => inRange(closing.closedAt)),
+      filteredCashMovements: cashMovements.filter((mv) => inRange(mv.occurredAt)),
       yesterdayCompletedCount: yCount,
       weekCompletedCount: wCount
     }
-  }, [sales, expenses, settlements, cashClosings, dateRange])
+  }, [sales, expenses, settlements, cashClosings, cashMovements, dateRange])
 
   const breakdown = useMemo(
     () => computeSalesBreakdown(filteredByDate, filteredExpenses, filteredSettlements),
@@ -245,9 +260,10 @@ export function SalesPage() {
         sales: filteredByDate,
         expenses: filteredExpenses,
         settlements: filteredSettlements,
+        cashMovements: filteredCashMovements,
         includeAdminDeductions: isAdmin
       }),
-    [filteredByDate, filteredExpenses, filteredSettlements, isAdmin]
+    [filteredByDate, filteredExpenses, filteredSettlements, filteredCashMovements, isAdmin]
   )
 
   const overallBreakdown = useMemo(
@@ -337,22 +353,40 @@ export function SalesPage() {
 
     const cashBoxCsv = isCashBoxTab
       ? [
-          `Closed At,Date,Opening Float (${currency}),Cash Sales (${currency}),Cash Expenses (${currency}),Cash Cost Paid (${currency}),Expected Cash (${currency}),Counted Cash (${currency}),Variance (${currency}),Recorded By,Note`,
+          `Closed At,Date,Opening Float (${currency}),Cash Sales (${currency}),Owner Cash In (${currency}),Cash Expenses (${currency}),Cash Cost Paid (${currency}),Owner Cash Taken (${currency}),Expected Cash (${currency}),Counted Cash (${currency}),Variance (${currency}),Recorded By,Note`,
           ...filteredCashClosings.map((c) =>
             [
               `"${new Date(c.closedAt).toLocaleString('en-IN')}"`,
               c.closingDate,
               (c.openingFloatPaise / 100).toFixed(2),
               (c.cashSalesPaise / 100).toFixed(2),
+              (c.ownerCashInPaise / 100).toFixed(2),
               (c.cashExpensesPaise / 100).toFixed(2),
               (c.cashSettlementsPaise / 100).toFixed(2),
+              (c.ownerCashOutPaise / 100).toFixed(2),
               (c.expectedCashPaise / 100).toFixed(2),
               (c.countedCashPaise / 100).toFixed(2),
               (c.variancePaise / 100).toFixed(2),
               `"${(c.createdByName || 'Owner').replace(/"/g, '""')}"`,
               `"${(c.note || '').replace(/"/g, '""')}"`
             ].join(',')
-          )
+          ),
+          ...(filteredCashMovements.length > 0
+            ? [
+                '',
+                `Owner Cash Date,Type,Reason,Amount (${currency}),Recorded By,Note`,
+                ...filteredCashMovements.map((m) =>
+                  [
+                    `"${new Date(m.occurredAt).toLocaleString('en-IN')}"`,
+                    m.movementType === 'CashOut' ? 'Cash Taken (- Box)' : 'Cash Added (+ Box)',
+                    `"${m.title.replace(/"/g, '""')}"`,
+                    (m.amountPaise / 100).toFixed(2),
+                    `"${(m.createdByName || 'Owner').replace(/"/g, '""')}"`,
+                    `"${(m.note || '').replace(/"/g, '""')}"`
+                  ].join(',')
+                )
+              ]
+            : [])
         ].join('\n')
       : ''
 
@@ -393,7 +427,7 @@ export function SalesPage() {
         : tab === 'settlements'
           ? filteredSettlements.length === 0
           : tab === 'cashbox'
-            ? filteredCashClosings.length === 0
+            ? filteredCashClosings.length === 0 && filteredCashMovements.length === 0
             : tab === 'voided'
               ? voidedSales.length === 0
               : completedSales.length === 0
@@ -705,13 +739,26 @@ export function SalesPage() {
               <div className="mt-1 text-lg font-extrabold text-slate-900">
                 {formatMoney(breakdown.cashRevenuePaise, currency)}
               </div>
-              <button
-                type="button"
-                onClick={() => setCashDrawerOpen(true)}
-                className="mt-1 text-[11px] font-bold text-plum-700 hover:underline"
-              >
-                + Reconcile Cash Drawer
-              </button>
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <button
+                  type="button"
+                  onClick={() => setCashDrawerOpen(true)}
+                  className="text-[11px] font-bold text-plum-700 hover:underline"
+                >
+                  + Reconcile Cash Drawer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingOwnerCash(null)
+                    setOwnerCashDefaultType('CashOut')
+                    setOwnerCashModalOpen(true)
+                  }}
+                  className="text-[11px] font-bold text-slate-600 hover:text-plum-700 hover:underline"
+                >
+                  ± Cash Taken / Added
+                </button>
+              </div>
             </Card>
             <Card className="p-3.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
@@ -1124,7 +1171,7 @@ export function SalesPage() {
           isAdmin={isAdmin}
         />
       ) : tab === 'cashbox' && isAdmin ? (
-        <div className="space-y-3">
+        <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
             <div className="space-y-1">
               <div className="text-xs font-extrabold uppercase tracking-wide text-emerald-950">
@@ -1134,12 +1181,22 @@ export function SalesPage() {
                 <span>
                   Cash Sales: <strong className="text-emerald-700">+{formatMoney(cashDrawerSummary.cashSalesPaise, currency)}</strong>
                 </span>
+                {cashDrawerSummary.ownerCashInPaise > 0 && (
+                  <span>
+                    Owner Added: <strong className="text-emerald-700">+{formatMoney(cashDrawerSummary.ownerCashInPaise, currency)}</strong>
+                  </span>
+                )}
                 <span>
                   Cash Expenses: <strong className="text-rose-700">−{formatMoney(cashDrawerSummary.cashExpensesPaise, currency)}</strong>
                 </span>
                 <span>
                   Cash Settlements: <strong className="text-rose-700">−{formatMoney(cashDrawerSummary.cashSettlementsPaise, currency)}</strong>
                 </span>
+                {cashDrawerSummary.ownerCashOutPaise > 0 && (
+                  <span>
+                    Cash Taken (Personal): <strong className="text-rose-700">−{formatMoney(cashDrawerSummary.ownerCashOutPaise, currency)}</strong>
+                  </span>
+                )}
                 <span>
                   Expected Net Cash (before float):{' '}
                   <strong className="text-slate-950">
@@ -1149,17 +1206,115 @@ export function SalesPage() {
               </div>
             </div>
 
-            <Button size="sm" onClick={() => setCashDrawerOpen(true)}>
-              <Banknote className="h-4 w-4" />
-              Reconcile Cash Drawer
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setEditingOwnerCash(null)
+                  setOwnerCashDefaultType('CashOut')
+                  setOwnerCashModalOpen(true)
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                Cash Taken / Added
+              </Button>
+              <Button size="sm" onClick={() => setCashDrawerOpen(true)}>
+                <Banknote className="h-4 w-4" />
+                Reconcile Cash Drawer
+              </Button>
+            </div>
           </div>
+
+          {/* Owner Personal Cash Taken / Change Added */}
+          <Card className="overflow-hidden border-plum-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-plum-100 bg-plum-50/50 px-4 py-2.5">
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wide text-plum-950">
+                  Owner Cash Taken / Added ({filteredCashMovements.length})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Track personal cash withdrawals or extra change added without affecting business Net Profit.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingOwnerCash(null)
+                  setOwnerCashDefaultType('CashOut')
+                  setOwnerCashModalOpen(true)
+                }}
+                className="text-xs font-bold text-plum-700 hover:underline"
+              >
+                + Record Cash Taken / Added
+              </button>
+            </div>
+
+            {filteredCashMovements.length === 0 ? (
+              <div className="px-4 py-4 text-xs text-slate-500">
+                No personal withdrawals or extra change top-ups recorded in {dateRangeLabel.toLowerCase()}.
+              </div>
+            ) : (
+              <div className="divide-y divide-plum-100">
+                {filteredCashMovements.map((mv) => (
+                  <div
+                    key={mv.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900">{mv.title}</span>
+                        <Badge tone={mv.movementType === 'CashIn' ? 'green' : 'amber'}>
+                          {mv.movementType === 'CashIn'
+                            ? 'Cash Added (+ Box)'
+                            : 'Cash Taken (− Box)'}
+                        </Badge>
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-500">
+                        {new Date(mv.occurredAt).toLocaleString('en-IN', {
+                          dateStyle: 'medium',
+                          timeStyle: 'short'
+                        })}{' '}
+                        · By {mv.createdByName}
+                      </div>
+                      {mv.note && (
+                        <p className="mt-0.5 text-xs italic text-slate-500">Note: {mv.note}</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <span
+                        className={`text-base font-extrabold ${
+                          mv.movementType === 'CashIn' ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {mv.movementType === 'CashIn' ? '+' : '−'}
+                        {formatMoney(mv.amountPaise, currency)}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setEditingOwnerCash(mv)
+                          setOwnerCashDefaultType(mv.movementType)
+                          setOwnerCashModalOpen(true)
+                        }}
+                      >
+                        <Pencil className="h-3.5 w-3.5 text-plum-700" />
+                        Edit
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
 
           {filteredCashClosings.length === 0 ? (
             <EmptyState
               icon={<Banknote className="h-7 w-7" />}
               title="No cash drawer closings in this range"
-              description="Count the notes & coins in your stall cash box at closing time to log variance against expected cash sales and payouts."
+              description="Count the notes & coins in your stall cash box at closing time to log variance against expected cash sales, payouts, and owner cash taken."
               action={
                 <Button size="sm" onClick={() => setCashDrawerOpen(true)}>
                   <Plus className="h-4 w-4" />
@@ -1203,11 +1358,18 @@ export function SalesPage() {
                       · By {closing.createdByName} · Expected:{' '}
                       <strong>{formatMoney(closing.expectedCashPaise, currency)}</strong> (Float{' '}
                       {formatMoney(closing.openingFloatPaise, currency)} + Sales{' '}
-                      {formatMoney(closing.cashSalesPaise, currency)} − Cash Payouts{' '}
+                      {formatMoney(closing.cashSalesPaise, currency)}
+                      {closing.ownerCashInPaise > 0
+                        ? ` + Owner In ${formatMoney(closing.ownerCashInPaise, currency)}`
+                        : ''}
+                      {' − Cash Payouts '}
                       {formatMoney(
                         closing.cashExpensesPaise + closing.cashSettlementsPaise,
                         currency
                       )}
+                      {closing.ownerCashOutPaise > 0
+                        ? ` − Owner Taken ${formatMoney(closing.ownerCashOutPaise, currency)}`
+                        : ''}
                       )
                     </div>
                     {closing.note && (
@@ -1763,7 +1925,29 @@ export function SalesPage() {
             cashSalesPaise={cashDrawerSummary.cashSalesPaise}
             cashExpensesPaise={cashDrawerSummary.cashExpensesPaise}
             cashSettlementsPaise={cashDrawerSummary.cashSettlementsPaise}
+            ownerCashInPaise={cashDrawerSummary.ownerCashInPaise}
+            ownerCashOutPaise={cashDrawerSummary.ownerCashOutPaise}
+            onOpenOwnerCash={() => {
+              setEditingOwnerCash(null)
+              setOwnerCashDefaultType('CashOut')
+              setOwnerCashModalOpen(true)
+            }}
             onClose={() => setCashDrawerOpen(false)}
+          />
+
+          <CashOwnerMovementModal
+            open={ownerCashModalOpen}
+            editingMovement={editingOwnerCash}
+            defaultType={ownerCashDefaultType}
+            storeId={storeId}
+            userId={user.id}
+            actorName={actorName}
+            currency={currency}
+            dateRange={dateRange}
+            onClose={() => {
+              setOwnerCashModalOpen(false)
+              setEditingOwnerCash(null)
+            }}
           />
 
           <ConfirmDialog

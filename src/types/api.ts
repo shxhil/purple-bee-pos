@@ -198,6 +198,21 @@ export interface StoreCostSettlement {
   updatedAt: string
 }
 
+export type CashMovementType = 'CashOut' | 'CashIn'
+
+export interface StoreCashMovement {
+  id: string
+  storeId: string
+  movementType: CashMovementType
+  amountPaise: number
+  title: string
+  note: string | null
+  occurredAt: string
+  createdByName: string
+  createdAt: string
+  updatedAt: string
+}
+
 export interface StoreCashClosing {
   id: string
   storeId: string
@@ -206,6 +221,8 @@ export interface StoreCashClosing {
   cashSalesPaise: number
   cashExpensesPaise: number
   cashSettlementsPaise: number
+  ownerCashInPaise: number
+  ownerCashOutPaise: number
   expectedCashPaise: number
   countedCashPaise: number
   variancePaise: number

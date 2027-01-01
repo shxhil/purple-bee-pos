@@ -505,6 +505,10 @@ describe('custom category helpers', () => {
         { paymentMethod: 'UPI', amountPaise: 8000 }
       ],
       settlements: [{ paymentMethod: 'Cash', amountPaise: 15000 }],
+      cashMovements: [
+        { movementType: 'CashIn', amountPaise: 20000 },
+        { movementType: 'CashOut', amountPaise: 10000 }
+      ],
       includeAdminDeductions: true
     })
 
@@ -512,7 +516,9 @@ describe('custom category helpers', () => {
     expect(drawer.upiSalesPaise).toBe(40000)
     expect(drawer.cashExpensesPaise).toBe(12000)
     expect(drawer.cashSettlementsPaise).toBe(15000)
-    expect(drawer.expectedCashPaise).toBe(53000)
+    expect(drawer.ownerCashInPaise).toBe(20000)
+    expect(drawer.ownerCashOutPaise).toBe(10000)
+    expect(drawer.expectedCashPaise).toBe(63000)
   })
 
   it('builds a prioritized low-stock shopping list and WhatsApp share text', () => {
